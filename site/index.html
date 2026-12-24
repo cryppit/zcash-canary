@@ -3,57 +3,101 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Zcash Canary</title>
-<meta name="description" content="Smoke alarms for Zcash signer mistakes no node checks. Keyless and read-only: every new block and the mempool, read through public lightwalletd servers.">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Zcash Canary · Cryppit</title>
+<meta name="description" content="Smoke alarms for Zcash signers. Every new block and the mempool, checked for signer mistakes no node catches, starting with Bonsai's counter rule (ZIP 274). Keyless and read-only.">
+<link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#04061a">
 <link rel="stylesheet" href="canary.css">
 <script src="canary.js" defer></script>
 </head>
 <body>
-<main>
-  <header>
-    <p class="brand">Cryppit</p>
-    <h1>Zcash Canary</h1>
-    <p class="lede">Smoke alarms for Zcash signer mistakes that no node checks. Every new block and the mempool are read through public lightwalletd servers. Keyless and read-only.</p>
-  </header>
+<header class="top">
+  <div class="wrap">
+    <a class="logo" href="./" aria-label="Cryppit Zcash Canary"><img src="icons/favicon.svg" alt="" width="28" height="28"><span>Crypp<b>it</b></span></a>
+    <span class="crumb">Zcash Canary</span>
+    <span class="beat" id="beat"><i></i><span>connecting…</span></span>
+  </div>
+</header>
 
-  <section class="card" id="bonsai" aria-live="polite">
-    <div class="row-head">
-      <h2>Bonsai counter rule <span class="tag">ZIP 274</span></h2>
-      <span class="pill" id="verdict">loading</span>
+<main class="wrap">
+  <section class="hero">
+    <div class="intro">
+      <p class="eyebrow">Zcash Canary</p>
+      <h1>Smoke alarms for Zcash signers.</h1>
+      <p class="lede">Some signing mistakes pass every node's checks and still put a wallet's keys at risk. The canary reads every new block and the mempool, and checks for them in public.</p>
+      <div class="stamps"><span class="stamp">Every block + the mempool</span><span class="stamp">Keyless · read-only</span><span class="stamp">Public lightwalletd only</span></div>
     </div>
-    <p class="what">Every Bonsai signature on Mainnet since NU8 (block 3,685,000), checked for the two signer rules that verifiers skip: each layer uses its smallest qualifying counter, and no one-time key signs two different values.</p>
-    <dl class="facts">
-      <div><dt>Last block checked</dt><dd id="scanned">–</dd></div>
-      <div><dt>Checked</dt><dd id="checked">–</dd></div>
-      <div><dt>Signatures checked</dt><dd id="sigs">–</dd></div>
-      <div><dt>Last mempool sweep</dt><dd id="mempool">–</dd></div>
-      <div><dt>Keys that broke a rule</dt><dd id="flagged">–</dd></div>
-      <div><dt>Server</dt><dd id="server">–</dd></div>
-    </dl>
-    <p class="note" id="problems" hidden></p>
+
+    <article class="status panel" id="status" data-v="loading" aria-labelledby="st-title" aria-live="polite">
+      <p class="st-top"><span class="pill">ZIP 274</span><span>Bonsai post-quantum signatures</span></p>
+      <div class="st-main">
+        <span class="lamp" aria-hidden="true"><i></i></span>
+        <div>
+          <h2 id="st-title">Checking…</h2>
+          <p class="st-sub" id="st-sub">Loading the latest run.</p>
+        </div>
+      </div>
+      <div class="nums">
+        <div><b id="n-sigs">–</b><span>signatures checked</span></div>
+        <div><b id="n-keys">–</b><span>keys watched</span></div>
+        <div><b id="n-flag">–</b><span>rule breaks</span></div>
+      </div>
+      <div class="scan">
+        <div class="scan-row"><span>Blocks since NU8</span><span class="mono" id="scan-txt">–</span></div>
+        <div class="scan-bar"><span id="scan-bar"></span></div>
+      </div>
+      <p class="st-mem" id="st-mem">–</p>
+      <p class="st-problem" id="st-problem" hidden></p>
+    </article>
   </section>
 
-  <section>
-    <h2>Why it exists</h2>
-    <p>A Bonsai signature that breaks either rule still verifies, so every node accepts it. But two signer builds that pick different counters make one one-time key sign two different values, which cheapens forgery for that key, much like a reused ECDSA nonce. Nothing on chain stops it, so someone has to notice. This page does.</p>
+  <section aria-labelledby="c-title">
+    <h2 id="c-title">Canaries</h2>
+    <p class="sub">Each one watches for a mistake that the network accepts but shouldn't go unnoticed.</p>
+    <div class="cards">
+      <article class="card live" id="card-bonsai">
+        <p class="card-top"><span class="dot" id="card-dot"></span><span id="card-state">loading</span></p>
+        <h3>Bonsai counter rule</h3>
+        <p>Every Bonsai signature since NU8 (block 3,685,000), checked for the two signer rules verifiers skip: the smallest qualifying counter at every layer, and no one-time key signing two different values.</p>
+        <p class="card-meta mono" id="card-meta">–</p>
+      </article>
+      <a class="card next" href="https://forum.zcashcommunity.com/t/60424">
+        <p class="card-top"><span class="dot"></span>open slot</p>
+        <h3>The next canary</h3>
+        <p>A check that needs only public chain data, fails closed and names nothing it shouldn't. Suggest one on the forum thread →</p>
+      </a>
+    </div>
   </section>
 
-  <section>
-    <h2>If it turns red</h2>
-    <p>The page says how many keys broke a rule, never which ones. We tell the wallet that made the signature privately first (see <a href="https://github.com/cryppit/zcash-canary/blob/main/SECURITY.md">SECURITY.md</a>), then post on the <a href="https://forum.zcashcommunity.com/t/60424">Zcash forum</a>. The data is public chain data, so anyone running the code below gets the same answer.</p>
+  <section class="how" aria-label="How it works">
+    <div><span class="step mono">01</span><h3>Read</h3><p>Every block since the last run, filtered to post-quantum spends, plus the coins they spend, from public lightwalletd servers.</p></div>
+    <div><span class="step mono">02</span><h3>Check</h3><p>Each signature against both signer rules, with <a href="https://github.com/cryppit/zcash-digest-oracle">zcash-digest-oracle</a>'s own code, pinned by commit.</p></div>
+    <div><span class="step mono">03</span><h3>Sweep</h3><p>The mempool, against everything seen so far, so a bad signature shows before it is mined. Every 15 minutes.</p></div>
   </section>
 
-  <section>
-    <h2>Check it yourself</h2>
-    <pre><code>git clone --recurse-submodules https://github.com/cryppit/zcash-canary
+  <section class="split">
+    <div class="panel box">
+      <h3>Why it matters</h3>
+      <p>A Bonsai signature that breaks either rule still verifies, so every node accepts it. But two signer builds that pick different counters make one one-time key sign two different values, which cheapens forgery for that key, much like a reused ECDSA nonce.</p>
+    </div>
+    <div class="panel box">
+      <h3>If it turns red</h3>
+      <p>The page says how many keys broke a rule, never which. We tell the wallet privately first (<a href="https://github.com/cryppit/zcash-canary/blob/main/SECURITY.md">SECURITY.md</a>), then post on the <a href="https://forum.zcashcommunity.com/t/60424">forum</a>. It is all public chain data, so anyone running the code sees the same.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="run-title">
+    <h2 id="run-title">Run it yourself</h2>
+    <pre class="panel"><code>git clone --recurse-submodules https://github.com/cryppit/zcash-canary
 cd zcash-canary &amp;&amp; npm ci
 node src/main.ts --saved my-state.json --out out</code></pre>
-    <p>The checks are <a href="https://github.com/cryppit/zcash-digest-oracle">zcash-digest-oracle</a>'s, pinned by commit. A first run reads every block since NU8 (a few minutes); later runs read only new blocks.</p>
   </section>
 
   <footer>
-    <p>More canaries can sit next to this one. Ideas are welcome on the <a href="https://forum.zcashcommunity.com/t/60424">forum thread</a>. MIT licensed, no tracking. <a href="data/status.json">status.json</a></p>
+    <p>Cryppit · MIT · no tracking · <a href="https://github.com/cryppit/zcash-canary">source</a> · <a href="data/status.json">status.json</a> · <a href="https://cryppit.github.io/zcash-readiness/">Zcash readiness</a></p>
   </footer>
 </main>
 </body>
