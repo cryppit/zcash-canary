@@ -1,0 +1,65 @@
+# Every 15 minutes: read new blocks and the mempool through public lightwalletd servers, publish status.json and the
+# page to GitHub Pages. The saved state (which would identify a flagged key) stays in the Actions cache, never on Pages;
+# if the cache is lost, the next run rebuilds it from NU8 activation (a few minutes).
+name: canary
+on:
+  schedule:
+    - cron: "4-59/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: canary
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Restore the saved state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state/saved.json
+          key: canary-saved-${{ github.run_id }}
+          restore-keys: canary-saved-
+      - name: Run the canary
+        id: run
+        run: |
+          set +e
+          node src/main.ts --saved state/saved.json --out _site/data
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = clean or a server error (shown on the page), 2 = a key broke a rule; anything else is a crash.
+          if [ "$code" != 0 ] && [ "$code" != 2 ]; then exit "$code"; fi
+      - name: Save the state
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state/saved.json
+          key: canary-saved-${{ github.run_id }}
+      - name: Build the site
+        run: cp site/* _site/ && test -s _site/data/status.json && ! test -e _site/data/saved.json
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Fail loudly when a key broke a rule
+        if: steps.run.outputs.code == '2'
+        run: |
+          echo "::error::A Bonsai key broke a ZIP 274 signer rule. Rerun locally for details and follow SECURITY.md (private report first)."
+          exit 1

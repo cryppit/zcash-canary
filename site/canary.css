@@ -1,0 +1,27 @@
+:root { --bg: #0b1020; --panel: #121a30; --line: #24304f; --text: #e8ecf6; --muted: #a3adc6; --lime: #c6f432; --red: #ff6b6b; --amber: #ffc857; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 40px 16px 56px; }
+a { color: var(--lime); }
+h1 { font-size: 2.2rem; line-height: 1.15; margin: 0 0 12px; }
+h2 { font-size: 1.15rem; margin: 0 0 8px; }
+section { margin-top: 32px; }
+.brand { color: var(--lime); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; font-size: .8rem; margin: 0 0 6px; }
+.lede { color: var(--muted); margin: 0; font-size: 1.05rem; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+.row-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.row-head h2 { margin: 0; }
+.tag { color: var(--muted); font-weight: 500; font-size: .85rem; margin-left: 6px; }
+.what { color: var(--muted); margin: 10px 0 16px; }
+.pill { border-radius: 999px; padding: 4px 12px; font-weight: 700; font-size: .85rem; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.pill.clean { background: rgba(198,244,50,.12); color: var(--lime); border-color: rgba(198,244,50,.45); }
+.pill.flagged { background: rgba(255,107,107,.15); color: var(--red); border-color: rgba(255,107,107,.55); }
+.pill.error, .pill.stale { background: rgba(255,200,87,.12); color: var(--amber); border-color: rgba(255,200,87,.45); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 20px; margin: 0; }
+.facts div { min-width: 0; }
+.facts dt { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+.facts dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.note { margin: 16px 0 0; color: var(--amber); font-size: .9rem; overflow-wrap: anywhere; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; overflow-x: auto; font-size: .85rem; }
+footer { margin-top: 40px; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); padding-top: 16px; }

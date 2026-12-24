@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zcash Canary</title>
+<meta name="description" content="Smoke alarms for Zcash signer mistakes no node checks. Keyless and read-only: every new block and the mempool, read through public lightwalletd servers.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="canary.css">
+<script src="canary.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="brand">Cryppit</p>
+    <h1>Zcash Canary</h1>
+    <p class="lede">Smoke alarms for Zcash signer mistakes that no node checks. Every new block and the mempool are read through public lightwalletd servers. Keyless and read-only.</p>
+  </header>
+
+  <section class="card" id="bonsai" aria-live="polite">
+    <div class="row-head">
+      <h2>Bonsai counter rule <span class="tag">ZIP 274</span></h2>
+      <span class="pill" id="verdict">loading</span>
+    </div>
+    <p class="what">Every Bonsai signature on Mainnet since NU8 (block 3,685,000), checked for the two signer rules that verifiers skip: each layer uses its smallest qualifying counter, and no one-time key signs two different values.</p>
+    <dl class="facts">
+      <div><dt>Last block checked</dt><dd id="scanned">–</dd></div>
+      <div><dt>Checked</dt><dd id="checked">–</dd></div>
+      <div><dt>Signatures checked</dt><dd id="sigs">–</dd></div>
+      <div><dt>Last mempool sweep</dt><dd id="mempool">–</dd></div>
+      <div><dt>Keys that broke a rule</dt><dd id="flagged">–</dd></div>
+      <div><dt>Server</dt><dd id="server">–</dd></div>
+    </dl>
+    <p class="note" id="problems" hidden></p>
+  </section>
+
+  <section>
+    <h2>Why it exists</h2>
+    <p>A Bonsai signature that breaks either rule still verifies, so every node accepts it. But two signer builds that pick different counters make one one-time key sign two different values, which cheapens forgery for that key, much like a reused ECDSA nonce. Nothing on chain stops it, so someone has to notice. This page does.</p>
+  </section>
+
+  <section>
+    <h2>If it turns red</h2>
+    <p>The page says how many keys broke a rule, never which ones. We tell the wallet that made the signature privately first (see <a href="https://github.com/cryppit/zcash-canary/blob/main/SECURITY.md">SECURITY.md</a>), then post on the <a href="https://forum.zcashcommunity.com/t/60424">Zcash forum</a>. The data is public chain data, so anyone running the code below gets the same answer.</p>
+  </section>
+
+  <section>
+    <h2>Check it yourself</h2>
+    <pre><code>git clone --recurse-submodules https://github.com/cryppit/zcash-canary
+cd zcash-canary &amp;&amp; npm ci
+node src/main.ts --saved my-state.json --out out</code></pre>
+    <p>The checks are <a href="https://github.com/cryppit/zcash-digest-oracle">zcash-digest-oracle</a>'s, pinned by commit. A first run reads every block since NU8 (a few minutes); later runs read only new blocks.</p>
+  </section>
+
+  <footer>
+    <p>More canaries can sit next to this one. Ideas are welcome on the <a href="https://forum.zcashcommunity.com/t/60424">forum thread</a>. MIT licensed, no tracking. <a href="data/status.json">status.json</a></p>
+  </footer>
+</main>
+</body>
+</html>

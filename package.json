@@ -1,0 +1,23 @@
+{
+  "name": "zcash-canary",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keyless, read-only canaries for Zcash: watches every new block and the mempool through public lightwalletd servers for signer mistakes no node checks, starting with Bonsai's smallest-counter rule (ZIP 274).",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "test:live": "node --test test/live/*.test.ts",
+    "typecheck": "tsc -p .",
+    "run": "node src/main.ts"
+  },
+  "dependencies": {
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.0",
+    "typescript": "5.9.3"
+  }
+}
