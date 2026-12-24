@@ -44,9 +44,11 @@ jobs:
           node src/main.ts --saved state/saved.json --out _site/data
           code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          # 0 = clean or a server error (shown on the page), 2 = a key broke a rule; anything else is a crash.
-          if [ "$code" != 0 ] && [ "$code" != 2 ]; then exit "$code"; fi
+          # 0 = clean or a passing server error (shown on the page), 2 = a key broke a rule, 3 = failing for over two
+          # hours; anything else is a crash (no deploy, but the progress saved so far is kept).
+          case "$code" in 0|2|3) ;; *) exit "$code" ;; esac
       - name: Save the state
+        if: always() && hashFiles('state/saved.json') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: state/saved.json
@@ -62,4 +64,9 @@ jobs:
         if: steps.run.outputs.code == '2'
         run: |
           echo "::error::A Bonsai key broke a ZIP 274 signer rule. Rerun locally for details and follow SECURITY.md (private report first)."
+          exit 1
+      - name: Fail loudly when the canary keeps failing
+        if: steps.run.outputs.code == '3'
+        run: |
+          echo "::error::The canary has been failing for over two hours; see the errors on the page."
           exit 1

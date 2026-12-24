@@ -19,11 +19,13 @@
     stale: ['Stale', 'The last check is more than an hour old.', 'stale'],
   };
   function show(s) {
-    const stale = Date.now() - Date.parse(s.checkedAt) > STALE_MS;
+    const at = Date.parse(s.checkedAt);
+    const stale = !Number.isFinite(at) || Date.now() - at > STALE_MS;
     const v = s.verdict === 'flagged' ? 'flagged' : stale ? 'stale' : (s.verdict === 'clean' ? 'clean' : 'error');
     setState(v);
     const c = COPY[v];
     text('st-title', c[0]); text('st-sub', c[1]);
+    if (v === 'error' && s.failingSince) text('st-sub', 'Failing since ' + ago(s.failingSince) + '. The numbers below are from the last good scan.');
     const beat = $('beat').querySelector('span'); beat.textContent = 'checked ' + ago(s.checkedAt); $('beat').title = s.checkedAt;
     text('n-sigs', n(s.blocks.signatures)); text('n-keys', n(s.blocks.keys)); text('n-flag', n(s.flagged.keys));
     const total = Math.max(1, s.tip - NU8 + 1), done = Math.max(0, s.scannedTo - NU8 + 1);

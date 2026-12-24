@@ -1,7 +1,7 @@
 // A Source over public lightwalletd servers: the first server that is on Mainnet, at NU8's branch ID and serves PQ
 // compact data answers each call; a failed call is retried on the next one. Every answer names the server it came from.
 import { getBlockRangePq, getLatestHeight, getLightdInfo, getMempool, getTransaction, type LightdInfo } from './lightwalletd.ts';
-import type { Source } from './run.ts';
+import { scrub, type Source } from './run.ts';
 
 export const NU8_BRANCH_ID = '42e13092';
 export const DEFAULT_SERVERS = ['zec.rocks:443', 'na.zec.rocks:443', 'eu.zec.rocks:443', 'lightwalletd.mainnet.cipherscan.app:443'];
@@ -13,7 +13,8 @@ export function usable(info: LightdInfo): string | null {
   return null;
 }
 
-export async function lightwalletdSource(servers = DEFAULT_SERVERS, log: (s: string) => void = () => {}): Promise<Source & { servers: string[] }> {
+export async function lightwalletdSource(servers = DEFAULT_SERVERS, logRaw: (s: string) => void = () => {}): Promise<Source & { servers: string[] }> {
+  const log = (m: string) => logRaw(scrub(m)); // the Actions log is public
   const ok: string[] = [];
   for (const h of servers) {
     try { const why = usable(await getLightdInfo(h)); if (why) log(`skip ${h}: ${why}`); else ok.push(h); }

@@ -95,3 +95,63 @@ test('a flagged key turns the verdict to flagged, outranks an error, and is stil
   assert.deepEqual(r.status.flagged, { keys: 1, nonCanonical: r.status.flagged.nonCanonical, signedTwice: 1 });
   assert.doesNotMatch(JSON.stringify(r.status), /[0-9a-f]{40,}/);
 });
+
+test('a server that returns other bytes for a txid is caught, the block is not counted, and no txid is published', async () => {
+  const pqTx = nu8.transactions.find((t) => t.hex.startsWith('07000080'))!;
+  const other = nu8.transactions.find((t) => t.hex.startsWith('07000080') && t.txid !== pqTx.txid)!;
+  const src = fake();
+  const lying: Source = { ...src, async transaction(txid) { return txid === pqTx.txid ? other.hex : src.transaction(txid); } };
+  const { status } = await runOnce(null, lying, { start: 3_685_000, now: NOW });
+  assert.equal(status.verdict, 'error');
+  assert.equal(status.scannedTo, 3_684_999);
+  assert.match(status.errors.join(' '), /did not match/);
+  assert.doesNotMatch(JSON.stringify(status), /[0-9a-f]{40,}/);
+});
+
+test('an error message that carries a txid or key is scrubbed before it reaches the public status', async () => {
+  const src = fake();
+  const failing: Source = { ...src, async transaction(txid) { throw new Error(`GetTransaction ${txid} failed on every server`); } };
+  const { status } = await runOnce(null, failing, { start: 3_685_000, now: NOW });
+  assert.equal(status.verdict, 'error');
+  assert.ok(status.errors.length > 0);
+  assert.doesNotMatch(JSON.stringify(status), /[0-9a-f]{40,}/);
+});
+
+test('a failure that persists is dated from its first run, and a clean run clears it', async () => {
+  const bad = fake({ dropHeights: [3_685_010] });
+  const r1 = await runOnce(null, bad, { start: 3_685_000, now: '2026-12-24T10:00:00.000Z' });
+  const r2 = await runOnce(r1.saved, bad, { start: 3_685_000, now: '2026-12-24T12:00:00.000Z' });
+  assert.equal(r2.status.failingSince, '2026-12-24T10:00:00.000Z');
+  const r3 = await runOnce(r2.saved, fake(), { start: 3_685_000, now: '2026-12-24T12:15:00.000Z' });
+  assert.equal(r3.status.verdict, 'clean');
+  assert.equal(r3.status.failingSince, null);
+});
+
+test('progress is saved after every chunk, so a long rebuild that is cut off keeps what it did', async () => {
+  const saves: number[] = [];
+  await runOnce(null, fake(), { start: 3_685_000, now: NOW, chunk: 10, onCheckpoint: (s) => { saves.push(s.scannedTo); } });
+  assert.deepEqual(saves, [3_685_009, 3_685_019, 3_685_028]);
+});
+
+test('a run that reaches its time limit stops between chunks and says the next run continues', async () => {
+  const { status, saved } = await runOnce(null, fake(), { start: 3_685_000, now: NOW, chunk: 10, deadline: 0 });
+  assert.equal(saved.scannedTo, 3_684_999);
+  assert.equal(status.verdict, 'error');
+  assert.match(status.errors.join(' '), /time limit/);
+});
+
+test('mempool transactions with PQ inputs are kept in the private state, so a mempool-only finding can be reproduced', async () => {
+  const pq = nu8.transactions.filter((t) => t.hex.startsWith('07000080')).slice(0, 2);
+  const blocksWithout = BLOCKS.map((b) => ({ ...b, txs: b.txs.filter((t) => !pq.some((p) => p.txid === t.txid)) }));
+  const { status, saved } = await runOnce(null, fake({ blocks: blocksWithout, mempool: pq.map((p) => p.hex) }), { start: 3_685_000, now: NOW });
+  assert.equal(status.mempool.pqTxs, 2);
+  assert.deepEqual(saved.mempool.map((m) => m.txid).sort(), pq.map((p) => p.txid).sort());
+  assert.ok(saved.mempool.every((m) => m.seenAt === NOW && m.hex.length > 0));
+});
+
+test('a mempool transaction already mined is not counted again', async () => {
+  const pq = nu8.transactions.filter((t) => t.hex.startsWith('07000080')).slice(0, 2);
+  const { status } = await runOnce(null, fake({ mempool: pq.map((p) => p.hex) }), { start: 3_685_000, now: NOW });
+  assert.equal(status.mempool.pqTxs, 2);
+  assert.equal(status.mempool.signatures, 0, 'its signatures were already seen in the blocks');
+});

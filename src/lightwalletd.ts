@@ -71,9 +71,11 @@ const sessions = new Map<string, http2.ClientHttp2Session>();
 function session(host: string): http2.ClientHttp2Session {
   const s = sessions.get(host);
   if (s && !s.closed && !s.destroyed) return s;
-  const c = http2.connect(`https://${host}`);
-  c.on('error', () => { sessions.delete(host); c.destroy(); });
-  c.on('close', () => sessions.delete(host));
+  // A host may be given as http://host:port (plain HTTP/2, for tests); otherwise TLS.
+  const c = http2.connect(host.startsWith('http://') ? host : `https://${host}`);
+  const forget = () => { if (sessions.get(host) === c) sessions.delete(host); };
+  c.on('error', () => { forget(); c.destroy(); });
+  c.on('close', forget);
   sessions.set(host, c);
   return c;
 }
@@ -83,17 +85,22 @@ export function closeAll(): void { for (const s of sessions.values()) s.close();
 export function call(host: string, method: string, body: Uint8Array = new Uint8Array(), opts: { timeoutMs?: number; maxMs?: number } = {}): Promise<{ msgs: Uint8Array[]; cut: boolean }> {
   const timeoutMs = opts.timeoutMs ?? 30_000;
   return new Promise((resolve, reject) => {
-    const client = session(host);
-    let settled = false;
+    let settled = false, responded = false;
+    let cutTimer: ReturnType<typeof setTimeout> | undefined;
     const done = (f: () => void) => { if (!settled) { settled = true; clearTimeout(cutTimer); f(); } };
+    let client: http2.ClientHttp2Session, req: http2.ClientHttp2Stream;
     const onSessionError = (e: Error) => done(() => reject(e));
-    client.once('error', onSessionError);
-    const req = client.request({ ':method': 'POST', ':path': SERVICE + method, 'content-type': 'application/grpc', te: 'trailers', 'user-agent': 'zcash-canary (read-only)' });
+    try {
+      client = session(host);
+      client.once('error', onSessionError);
+      req = client.request({ ':method': 'POST', ':path': SERVICE + method, 'content-type': 'application/grpc', te: 'trailers', 'user-agent': 'zcash-canary (read-only)' });
+    } catch (e) { return done(() => reject(e)); }
     const chunks: Buffer[] = []; let status: string | undefined, detail = '';
     const take = (h: http2.IncomingHttpHeaders) => { if (h['grpc-status'] !== undefined) { status = String(h['grpc-status']); detail = decodeURIComponent(String(h['grpc-message'] ?? '')); } };
-    req.on('response', take); req.on('trailers', take);
+    req.on('response', (h) => { responded = true; take(h); }); req.on('trailers', take);
     req.on('data', (d: Buffer) => chunks.push(d));
     const finish = (cut: boolean) => done(() => {
+      if (cut && !responded) return reject(new Error(`${host} ${method}: no response within ${opts.maxMs} ms`));
       if (!cut && status !== '0') return reject(new GrpcError(host, method, status ?? 'missing', detail));
       try {
         const b = Buffer.concat(chunks);
@@ -105,7 +112,7 @@ export function call(host: string, method: string, body: Uint8Array = new Uint8A
     req.on('end', () => finish(false));
     req.on('error', (e) => done(() => reject(e)));
     req.setTimeout(timeoutMs, () => { req.close(); done(() => reject(new Error(`${host} ${method}: timed out after ${timeoutMs} ms`))); });
-    const cutTimer = opts.maxMs !== undefined ? setTimeout(() => { req.close(); finish(true); }, opts.maxMs) : undefined;
+    if (opts.maxMs !== undefined) cutTimer = setTimeout(() => { req.close(); finish(true); }, opts.maxMs);
     req.on('close', () => client.off('error', onSessionError));
     req.end(frame(body));
   });
@@ -121,7 +128,7 @@ export async function getBlockRangePq(host: string, start: number, end: number):
 }
 export async function getTransaction(host: string, txid: string): Promise<{ hex: string; height: bigint }> {
   const r = await call(host, 'GetTransaction', txFilterRequest(txid));
-  if (!r.msgs[0]) throw new GrpcError(host, 'GetTransaction', 'empty', txid);
+  if (!r.msgs[0]) throw new GrpcError(host, 'GetTransaction', 'empty', 'no transaction returned');
   return parseRawTransaction(r.msgs[0]);
 }
 /** The mempool as one server sees it, read for at most `maxMs`. */

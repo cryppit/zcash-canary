@@ -35,11 +35,23 @@ Bonsai's known-answer vectors (including Bonsai's own pair that breaks the rule)
 
 ## What is public and what isn't
 
-`status.json` says how many keys broke a rule, never which ones, and holds no txid or key. The state the canary keeps
-between runs (per key and position, a SHA-256 of each one-time signature) would identify a flagged key, so it stays in
-the GitHub Actions cache and is never published; if the cache is lost, the next run rebuilds it from NU8 activation.
-All of it is derived from public chain data, so anyone running the code gets the same answer. If a key is ever flagged,
-see [SECURITY.md](SECURITY.md).
+`status.json` says how many keys broke a rule, never which ones, and holds no txid, key or hash (every message is
+scrubbed of long hex before it is written, and so are the run logs). The state the canary keeps between runs (per key
+and position, a SHA-256 of each one-time signature, plus recent mempool transactions with post-quantum inputs, so a
+mempool-only finding can be reproduced) would identify a flagged key, so it is kept out of the published site, in the
+GitHub Actions cache. That cache is not a secret store: this repository's workflows, including pull-request workflows,
+can read it. It is all derived from public chain data, so anyone running the code gets the same answer; keeping it off
+the page only avoids pointing at a key before its wallet knows. If the cache is lost, the next run rebuilds it from NU8
+activation. If a key is ever flagged, see [SECURITY.md](SECURITY.md).
+
+## When it fails
+
+Nothing is skipped quietly. If a server leaves a block out, returns a transaction whose txid doesn't match, or the
+oracle and a mined transaction disagree, the block is not counted and the run reports an error; the next run tries
+again, on another server if needed. The page turns amber, and after two hours of failing the scheduled job fails too,
+so the maintainers get GitHub's failure email. A run that would take over 15 minutes (a rebuild) saves its progress and
+continues in the next run. GitHub turns scheduled workflows off after 60 days without activity in a public repository,
+so the page turns amber ("stale") an hour after the last run.
 
 ## Run it yourself
 
@@ -53,7 +65,7 @@ npm test                                            # offline, on recorded data
 
 Node 22.18 or later. `--servers host:port,...` picks other lightwalletd servers; a server is used only if it reports
 Mainnet, NU8's branch ID (`0x42E13092`) and `pqCompactSupport`. The defaults are zec.rocks (ECC lightwalletd) and
-Cipherscan (Ztreamer). Exit code 2 means a key is flagged.
+Cipherscan (Ztreamer). Exit code 2 means a key is flagged; 3 means the canary has been failing for over two hours.
 
 ## More canaries
 
