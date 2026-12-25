@@ -75,7 +75,7 @@
   <section class="how" aria-label="How it works">
     <div><span class="step mono">01</span><h3>Read</h3><p>Every block since the last run, filtered to post-quantum spends, plus the coins they spend, from public lightwalletd servers.</p></div>
     <div><span class="step mono">02</span><h3>Check</h3><p>Each signature against both signer rules, with <a href="https://github.com/cryppit/zcash-digest-oracle">zcash-digest-oracle</a>'s own code, pinned by commit.</p></div>
-    <div><span class="step mono">03</span><h3>Sweep</h3><p>The mempool, against everything seen so far, so a bad signature shows before it is mined. Every 15 minutes.</p></div>
+    <div><span class="step mono">03</span><h3>Sweep</h3><p>The mempool, against everything seen so far, so a bad signature still waiting there shows before it is mined. A few times a day.</p></div>
   </section>
 
   <section class="split">

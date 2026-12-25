@@ -12,7 +12,8 @@ two different values. Verifiers check neither, so a signature that breaks a rule
 it. Two signer builds that pick different counters make one one-time key sign two different values, which cheapens
 forgery for that key, much like a reused ECDSA nonce.
 
-Every 15 minutes the canary:
+The job is scheduled every 15 minutes, but GitHub's free scheduler runs it much less often: so far every 4 to 7
+hours. Each run, the canary:
 
 1. asks a lightwalletd server for every block since its last run (and the 20 before, in case of a reorg), filtered to
    transactions with post-quantum inputs (`GetBlockRange` with `PQ_TRANSPARENT`);
@@ -21,7 +22,8 @@ Every 15 minutes the canary:
    pinned by commit as the `oracle/` submodule: the smallest counter at every layer, and per key and position, whether
    two different one-time signatures exist;
 4. reads the mempool (`GetMempoolStream`) and checks its Bonsai signatures against everything seen so far, so a bad
-   signature shows before it is mined (and the block scan still catches one that never went through the mempool).
+   signature that is still waiting there when a run happens shows before it is mined. Most transactions are mined
+   between runs; the block scan catches those.
 
 It starts at NU8 activation (block 3,685,000), when Bonsai coins became spendable on Mainnet.
 
@@ -48,10 +50,11 @@ activation. If a key is ever flagged, see [SECURITY.md](SECURITY.md).
 
 Nothing is skipped quietly. If a server leaves a block out, returns a transaction whose txid doesn't match, or the
 oracle and a mined transaction disagree, the block is not counted and the run reports an error; the next run tries
-again, on another server if needed. The page turns amber, and after two hours of failing the scheduled job fails too,
-so the maintainers get GitHub's failure email. A run that would take over 15 minutes (a rebuild) saves its progress and
-continues in the next run. GitHub turns scheduled workflows off after 60 days without activity in a public repository,
-so the page turns amber ("stale") an hour after the last run.
+again, on another server if needed. The page turns amber, and once it has been failing for over two hours (with runs
+hours apart, that is the second failed run) the scheduled job fails too, so the maintainers get GitHub's failure email.
+A run that would take over 15 minutes (a rebuild) saves its progress and continues in the next run. GitHub turns
+scheduled workflows off after 60 days without activity in a public repository, so the page turns amber ("stale") 12
+hours after the last run.
 
 ## Run it yourself
 

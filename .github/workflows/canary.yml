@@ -1,6 +1,7 @@
-# Every 15 minutes: read new blocks and the mempool through public lightwalletd servers, publish status.json and the
-# page to GitHub Pages. The saved state (which would identify a flagged key) stays in the Actions cache, never on Pages;
-# if the cache is lost, the next run rebuilds it from NU8 activation (a few minutes).
+# Scheduled every 15 minutes (GitHub's free scheduler runs it every few hours): read new blocks and the mempool through
+# public lightwalletd servers, publish status.json and the page to GitHub Pages. The saved state (which would identify
+# a flagged key) stays in the Actions cache, never on Pages; if the cache is lost, the next run rebuilds it from NU8
+# activation (a few minutes).
 name: canary
 on:
   schedule:

@@ -1,6 +1,6 @@
 'use strict';
 (function () {
-  const STALE_MS = 60 * 60 * 1000, NU8 = 3685000;
+  const STALE_MS = 12 * 60 * 60 * 1000, NU8 = 3685000;
   const $ = (id) => document.getElementById(id);
   const n = (x) => Number(x).toLocaleString('en-US');
   const ago = (iso) => {
@@ -16,7 +16,7 @@
     clean: ['All clear', 'No Bonsai key has broken a signer rule.', 'all clear'],
     flagged: ['Rule broken', 'A key broke a signer rule. The wallet is being told privately first.', 'rule broken'],
     error: ['Check failed', 'The last run could not finish. The numbers below are from the last good scan.', 'check failed'],
-    stale: ['Stale', 'The last check is more than an hour old.', 'stale'],
+    stale: ['Stale', 'The last check is more than 12 hours old.', 'stale'],
   };
   function show(s) {
     const at = Date.parse(s.checkedAt);
