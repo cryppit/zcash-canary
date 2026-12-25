@@ -12,8 +12,8 @@ two different values. Verifiers check neither, so a signature that breaks a rule
 it. Two signer builds that pick different counters make one one-time key sign two different values, which cheapens
 forgery for that key, much like a reused ECDSA nonce.
 
-The job is scheduled every 15 minutes, but GitHub's free scheduler runs it much less often: so far every 4 to 7
-hours. Each run, the canary:
+The job is scheduled every 15 minutes, but GitHub's free scheduler runs it much less often, usually every few hours.
+Each run, the canary:
 
 1. asks a lightwalletd server for every block since its last run (and the 20 before, in case of a reorg), filtered to
    transactions with post-quantum inputs (`GetBlockRange` with `PQ_TRANSPARENT`);
