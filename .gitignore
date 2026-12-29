@@ -1,2 +1,7 @@
 node_modules/
 out/
+watch/data/
+watch/labels/labels.json
+watch/labels/baselines.json
+watch/labels/baselines.only.json
+watch/labels/previous/

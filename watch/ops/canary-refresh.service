@@ -1,0 +1,17 @@
+# /etc/systemd/system/canary-refresh.service: weekly watch-list + baseline rebuild, then a fresh watcher start.
+[Unit]
+Description=Zcash Canary Watch weekly refresh (watch list and 30-day baselines)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/zcash-canary/watch
+ExecStart=/home/ubuntu/zcash-canary/watch/ops/refresh.sh
+# Runs only if the refresh succeeded ("+" runs it with the rights to restart a unit).
+ExecStartPost=+/bin/systemctl restart canary-watch.service
+TimeoutStartSec=3600
+NoNewPrivileges=yes
+PrivateTmp=yes

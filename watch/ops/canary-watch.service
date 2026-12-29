@@ -1,0 +1,33 @@
+# /etc/systemd/system/canary-watch.service
+# Zcash Canary Watch: streams two public light-wallet servers (mempool + blocks), runs the rules, writes the feeds and
+# heartbeat to data/site. Read-only: it holds no keys and moves no funds. Restart-safe through data/checkpoint.json.
+# `168` = stop after a week and let systemd start it again from the checkpoint (setTimeout overflows above ~596 h).
+[Unit]
+Description=Zcash Canary Watch (large transparent ZEC outflow watcher)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/home/ubuntu/zcash-canary/watch/tools/watch.ts
+ConditionPathExists=/home/ubuntu/zcash-canary/src/lightwalletd.ts
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/zcash-canary/watch
+ExecStart=/usr/local/bin/node tools/watch.ts 168
+Restart=always
+RestartSec=30
+KillSignal=SIGTERM
+TimeoutStopSec=45
+MemoryMax=1G
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

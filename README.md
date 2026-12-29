@@ -5,6 +5,9 @@ read through public lightwalletd servers, and the result is published as a page 
 
 **Live:** https://cryppit.github.io/zcash-canary/ · **Status file:** https://cryppit.github.io/zcash-canary/data/status.json
 
+**Also here:** [Canary Watch](watch/) (`watch/`), an always-on watcher for large ZEC leaving the biggest transparent
+wallets. Being tested; not yet a public service.
+
 ## The first canary: Bonsai's counter rule (ZIP 274)
 
 ZIP 274 tells a Bonsai signer to use the smallest qualifying counter at every layer, and a one-time key must never sign

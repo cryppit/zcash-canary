@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Zcash Canary Watch</title>
+<meta name="description" content="Large ZEC leaving the biggest transparent Zcash wallets, read from the chain as it happens. Keyless and read-only.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Zcash Canary Watch">
+<meta property="og:description" content="Large ZEC leaving the biggest transparent Zcash wallets, read from the chain as it happens. Keyless and read-only.">
+<meta name="theme-color" content="#04061a">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="watch.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-inner">
+    <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><span>Zcash Canary Watch</span></a>
+    <a class="by" href="https://github.com/cryppit">by Cryppit</a>
+  </div>
+</header>
+<main class="wrap">
+  <p class="lede">Large ZEC leaving the biggest transparent Zcash wallets, read from the chain as it happens. Keyless and read-only.</p>
+
+  <section id="status" class="status down">
+    <span class="dot" aria-hidden="true"></span>
+    <strong id="status-main" aria-live="polite">Checking the watcher…</strong>
+    <span id="status-detail" class="status-detail"></span>
+  </section>
+
+  <section aria-labelledby="list-title">
+    <div class="list-head">
+      <h2 id="list-title">Big moves</h2>
+      <a id="show-all" href="#" hidden>Show everything</a>
+    </div>
+    <p id="state" class="muted">Loading the feed…</p>
+    <ol id="items" class="cards"></ol>
+    <details id="warn-box" class="warn-box" hidden>
+      <summary id="warn-title">Warnings</summary>
+      <p class="muted small">Small signals that never raise an alert by themselves. If a later big move pays the same new address, its feed entry names the earlier small send.</p>
+      <ol id="warnings" class="cards compact"></ol>
+    </details>
+  </section>
+
+  <section class="panel" aria-labelledby="filter-title">
+    <h2 id="filter-title">Filter by address</h2>
+    <p class="muted small">Paste t1 or t3 addresses to see only their moves. The list is kept after the <code>#</code> in this page's address, which your browser never sends to any server: everyone downloads the same feed, and the filtering happens on your device.</p>
+    <textarea id="addrs" rows="3" spellcheck="false" autocomplete="off" placeholder="t1… or t3…, one per line" aria-label="Addresses to filter by"></textarea>
+    <div class="actions">
+      <button type="button" id="apply">Filter</button>
+      <button type="button" id="clear" class="ghost">Clear</button>
+      <span id="bookmark" class="muted small"></span>
+    </div>
+    <p id="problems" class="warn small" hidden></p>
+  </section>
+
+  <section aria-labelledby="how-title">
+    <h2 id="how-title">How it works</h2>
+    <p class="muted small">The watcher follows the largest transparent addresses (from ZecBlock's rich list) through two independent light-wallet servers, mempool and blocks, and raises an alert when one of these rules fires. Each address counts on its own until addresses spend together in one transaction; from then on they count as one wallet.</p>
+    <dl id="rules" class="rules"></dl>
+    <h3>What it cannot see</h3>
+    <ul class="limits">
+      <li id="caveat">Moves inside the shielded pools are invisible by design. The feed names no owners.</li>
+      <li>Change sent back to a brand-new address looks like a payment, so it counts as leaving.</li>
+      <li>Alerts describe transactions, not intent.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p>Feeds: <a href="all.atom">Atom</a> · <a href="all.json">JSON</a>. A per-address feed exists at <code>address/&lt;address&gt;.atom</code>. Subscribing to one tells this server which address you follow; the filter above does not.</p>
+    <p>Explorer links go to Blockchair. Opening one tells Blockchair which transaction or address you looked at.</p>
+    <p>Not financial advice. Open source, run by <a href="https://github.com/cryppit">Cryppit</a>.</p>
+  </footer>
+</main>
+<script type="module" src="watch.js"></script>
+</body>
+</html>
