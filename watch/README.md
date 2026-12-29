@@ -19,7 +19,7 @@ as one wallet (common-input ownership, read from the chain), so change sent back
 
 | Alert | When |
 |---|---|
-| First move | 1,000 ZEC or more leaves a watched address within a day, and it is at least a quarter of its 30-day peak, at least ten times its usual daily outflow, or goes to a new address, the shielded pool or an address it tested earlier. For a wallet that sends on most days, a move to a new address counts only when it is at least its usual day's outflow. |
+| First move | 1,000 ZEC or more leaves a watched address. For an address that rarely sends: within a day, and at least a quarter of its 30-day peak, or to a new address, the shielded pool or an address it tested earlier. For an address that sends on most days: within an hour, and at least three times its usual busiest hour or 90% of what it held; or within a day, at least ten times its usual day. |
 | Running total | After a first move, the running total crosses 10,000 or 100,000 ZEC, or 25, 50 or 90% of the 30-day peak. |
 | Drain | After a first move, the address falls 90% of the way to zero within an hour (144 blocks), by at least 1,000 ZEC. |
 | Burst | Far more sends of 5 ZEC or more than usual within 15 minutes: at least 5, ten times the address's normal rate, and 1,000 ZEC or more in total. |
@@ -27,7 +27,9 @@ as one wallet (common-input ownership, read from the chain), so change sent back
 | Warning | Under 5 ZEC sent to a new address (not listed once a wallet has made 10 such sends in a day), or dust from an address that looks like one the wallet paid. Warnings never raise an alert by themselves. |
 
 "New address" means no history before one day ago. "Usual" figures come from each address's last 30 days
-(`tools/baselines.ts`), so a busy exchange wallet's routine sends don't look unusual. Blocks are 25 seconds since NU7.
+(`tools/baselines.ts`): the median day's outflow and the median day's busiest hour, quiet days counting as zero. An
+address that sends on most days is judged by the hour, because half of its days are above its usual day and it pays new
+addresses all the time. Blocks are 25 seconds since NU7.
 
 A block counts only when two servers report the same block at that height. A mempool sighting alerts at once and is
 followed by "confirmed" or "dropped (never mined)". If a block both servers agreed on is later replaced, the replacement
@@ -37,6 +39,8 @@ is read too.
 
 - Moves inside the shielded pools: invisible by design.
 - Change sent back to a brand-new address looks like a payment on chain, so it counts as leaving.
+- From an address that sends on most days, taking less than three times its usual busiest hour and leaving more than a
+  tenth behind looks like a normal hour.
 - Alerts describe transactions, not intent: a wallet rotation and a theft look the same.
 - A transaction that was only in a replaced block keeps its "confirmed" status (it is almost always mined again soon).
 
@@ -49,8 +53,13 @@ is read too.
   multisig (t3) address moving in fixed-size steps (first move, drain). The case data are third-party API snapshots
   that are not redistributed here.
 - **First day live (28–29 Dec 2026, about 3,000 blocks):** six quiet holders moving whole balances (5,759 to 21,171 ZEC)
-  to new addresses, each with its drain. Four alerts were routine busy-wallet traffic; the 30-day baselines and the
-  burst floor now keep those quiet.
+  to new addresses, each with its drain. Four alerts were routine busy-wallet traffic.
+- **Busy wallets:** 30 days of the 12 watched addresses with a usual daily outflow (28 Dec baselines; the other 288 are
+  quiet), replayed through the live code with every send going to a new address (the hardest case). Judging them against
+  their usual day still let 153 routine first moves through (5.1 a day); judging them by the hour leaves 33 (1.1 a day;
+  one wallet gives 11 of them). At 200 random moments per wallet, a send of everything the wallet held then alerted
+  every time (2,400 of 2,400) under both rules. The balance histories are third-party API snapshots that are not
+  redistributed here.
 - **Baselines:** for 7 addresses (0 to 6,079 transactions in 30 days), the indexer's transaction count matches the chain
   (`tools/baseline-check.ts`, GetTaddressTxids); for one address, all 116 per-transaction balance changes match the
   chain, read from the raw transactions and the 189 earlier transactions they spend.
@@ -86,6 +95,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (125 tests: engine rules and published negative cases, watcher, reorgs, checkpoints,
+`npm run test:watch` from the root (136 tests: engine rules and published negative cases, watcher, reorgs, checkpoints,
 feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.

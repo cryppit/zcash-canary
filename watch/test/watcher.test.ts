@@ -20,7 +20,8 @@ function setup(o: { history?: Set<string>; agree?: number; startHeight?: number 
     { address: 'tEX', cluster: 'ex' },
     { address: 'tHOT', cluster: 'hot' },
   ], [
-    { cluster: 'ex', balance: 100_000n * ZEC, peak30d: 100_000n * ZEC, medianDailyOutflow: 500n * ZEC, dailyOutflowTxs: 2 },
+    // A quiet holder, so a new destination is what decides (a busy wallet is judged by the hour, whatever the destination).
+    { cluster: 'ex', balance: 100_000n * ZEC, peak30d: 100_000n * ZEC, medianDailyOutflow: 0n, dailyOutflowTxs: 0 },
     { cluster: 'hot', balance: 100_000n * ZEC, peak30d: 100_000n * ZEC, medianDailyOutflow: 50_000n * ZEC, dailyOutflowTxs: 100 },
   ]);
   const calls = { getTransaction: [] as string[], history: [] as string[] };

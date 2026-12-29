@@ -16,7 +16,7 @@ const seeds: ClusterSeed[] = [
   { cluster: 'exA', balance: 100_000n * ZEC, peak30d: 100_000n * ZEC, medianDailyOutflow: 500n * ZEC, dailyOutflowTxs: 2 },
   { cluster: 'whale', balance: 1_000_000n * ZEC, peak30d: 1_000_000n * ZEC, medianDailyOutflow: 5_000n * ZEC, dailyOutflowTxs: 1 },
   { cluster: 'small', balance: 20n * ZEC, peak30d: 20n * ZEC, medianDailyOutflow: 0n, dailyOutflowTxs: 0 },
-  { cluster: 'hot', balance: 500_000n * ZEC, peak30d: 500_000n * ZEC, medianDailyOutflow: 50_000n * ZEC, dailyOutflowTxs: 100 },
+  { cluster: 'hot', balance: 500_000n * ZEC, peak30d: 500_000n * ZEC, medianDailyOutflow: 50_000n * ZEC, dailyOutflowTxs: 100, busiestHour: 5_000n * ZEC },
 ];
 const fresh = () => initState(DEFAULTS, watches, seeds);
 
@@ -249,16 +249,80 @@ test('a busy wallet remembers only its most recent 5,000 payees for look-alike c
   assert.ok(paid.has('tP5009') && !paid.has('tP0'));
 });
 
+// A busy wallet: sends ~16,000 ZEC on a usual day, and its usual busiest hour is 3,836 ZEC (the figures of one of the
+// live 28 Dec wallets). Busy wallets are judged by the hour: 3x the usual busiest hour, or 10x the usual day.
+const busy = (balance: number, o: { median?: number; hour?: number } = {}) => initState(DEFAULTS, [{ address: 'tBUSY', cluster: 'tBUSY' }],
+  [{ cluster: 'tBUSY', balance: BigInt(balance) * ZEC, peak30d: BigInt(balance) * ZEC, medianDailyOutflow: BigInt(o.median ?? 16_000) * ZEC,
+    dailyOutflowTxs: 200, busiestHour: BigInt(o.hour ?? 3_836) * ZEC }]);
+
 test('a busy wallet paying new addresses less than its usual day is routine (live 28 Dec: 6,590 ZEC from a wallet that sends ~16,000 a day)', () => {
-  const s = initState(DEFAULTS, [{ address: 'tBUSY', cluster: 'tBUSY' }],
-    [{ cluster: 'tBUSY', balance: 37_000n * ZEC, peak30d: 37_000n * ZEC, medianDailyOutflow: 16_000n * ZEC, dailyOutflowTxs: 200 }]);
-  assert.deepEqual(rules(apply(s, send('tBUSY', 6_590, 'tNEW1', 100))), []);
+  assert.deepEqual(rules(apply(busy(37_000), send('tBUSY', 6_590, 'tNEW1', 100))), []);
 });
 
-test('the same busy wallet moving more than its usual day to a new address is a first move', () => {
-  const s = initState(DEFAULTS, [{ address: 'tBUSY', cluster: 'tBUSY' }],
-    [{ cluster: 'tBUSY', balance: 100_000n * ZEC, peak30d: 100_000n * ZEC, medianDailyOutflow: 16_000n * ZEC, dailyOutflowTxs: 200 }]);
-  assert.deepEqual(rules(apply(s, send('tBUSY', 17_000, 'tNEW2', 100))), ['first_move']);
+test('the same busy wallet moving 17,000 ZEC within an hour (over 3x its busiest hour) is a first move', () => {
+  assert.deepEqual(rules(apply(busy(100_000), send('tBUSY', 17_000, 'tNEW2', 100))), ['first_move']);
+});
+
+test('a busy wallet: a day above its usual day, but no unusual hour, is routine (half of all days are above the median)', () => {
+  const s = busy(100_000);
+  // 10 sends of 2,000 to new addresses, 400 blocks apart: 20,000 in the day (more than the usual 16,000), 2,000 an hour.
+  const out = Array.from({ length: 10 }, (_, i) => apply(s, send('tBUSY', 2_000, `tD${i}`, 100 + i * 400))).flat();
+  assert.deepEqual(rules(out), []);
+});
+
+test('a busy wallet: a quarter of its peak in one hour is not enough on its own when that is a normal hour for it', () => {
+  // 10,000 is 27% of a 37,000 peak, but under 3x the busiest hour (11,508) and under 10x the usual day.
+  assert.deepEqual(rules(apply(busy(37_000), send('tBUSY', 10_000, 'tQ', 100))), []);
+});
+
+test('a busy wallet: an hour of 3x its usual busiest hour is a first move, and reports that hour only', () => {
+  const s = busy(100_000);
+  const early = send('tBUSY', 2_000, 'tE', 100);
+  assert.deepEqual(rules(apply(s, early)), []);
+  const a = send('tBUSY', 6_000, 'tH1', 1_000), b = send('tBUSY', 6_000, 'tH2', 1_100); // 12,000 within 144 blocks
+  assert.deepEqual(rules(apply(s, a)), []);
+  const [fm] = apply(s, b);
+  assert.equal(fm.rule, 'first_move');
+  assert.deepEqual(fm.txids, [a.txid, b.txid]); // not the routine send 900 blocks earlier
+  assert.equal(fm.amountZat, 12_000n * ZEC);
+});
+
+test('a busy wallet: ten times its usual day within 24 hours is a first move even when no single hour stands out', () => {
+  const s = busy(100_000, { median: 500, hour: 2_000 }); // the hour rule needs 6,000 in an hour
+  const txs = Array.from({ length: 5 }, (_, i) => send('tBUSY', 1_000, `tT${i}`, 100 + i * 200));
+  const out = txs.map((t) => apply(s, t));
+  assert.deepEqual(out.slice(0, 4).flat(), []);
+  assert.equal(out[4][0].rule, 'first_move');
+  assert.equal(out[4][0].amountZat, 5_000n * ZEC); // 10 x 500
+  assert.deepEqual(out[4][0].txids, txs.map((t) => t.txid));
+});
+
+test('a busy wallet holding less than 3x its busiest hour: an hour that empties it is a first move', () => {
+  // A hot wallet that sends 22,738 ZEC on a usual day with a 11,080 ZEC busiest hour, holding 9,156: emptied in two sends.
+  const s = busy(9_156, { median: 22_738, hour: 11_080 });
+  const a = send('tBUSY', 4_578, 'tX1', 100), b = send('tBUSY', 4_578, 'tX2', 120);
+  assert.deepEqual(rules(apply(s, a)), []); // half of it: a normal hour
+  const out = apply(s, b);
+  assert.equal(out[0].rule, 'first_move');
+  assert.deepEqual(out[0].txids, [a.txid, b.txid]);
+  assert.equal(out[0].amountZat, 9_156n * ZEC);
+});
+
+test('a busy wallet sending most of what it holds, but keeping more than a tenth, is judged by its busiest hour', () => {
+  assert.deepEqual(rules(apply(busy(9_156, { median: 22_738, hour: 11_080 }), send('tBUSY', 8_000, 'tX3', 100))), []); // 1,156 left
+});
+
+test('a busy wallet with a small busiest hour still needs the 1,000 ZEC floor', () => {
+  assert.deepEqual(rules(apply(busy(100_000, { median: 50, hour: 100 }), send('tBUSY', 900, 'tF', 100))), []);
+});
+
+test('wallets joined by a shared spend add their busiest hours', () => {
+  const unit = (c: string) => ({ cluster: c, balance: 50_000n * ZEC, peak30d: 50_000n * ZEC, medianDailyOutflow: 1_000n * ZEC, dailyOutflowTxs: 20, busiestHour: 2_000n * ZEC });
+  const s = initState(DEFAULTS, [{ address: 'tJA', cluster: 'tJA' }, { address: 'tJB', cluster: 'tJB' }], [unit('tJA'), unit('tJB')]);
+  // 7,000 together: over 3x one unit's busiest hour (6,000), under 3x the joined wallet's (12,000), under 10x its day (20,000).
+  const tx: Tx = { txid: 'tJOIN', height: 100, seen: 'block', inputs: [{ address: 'tJA', value: 3_500n * ZEC }, { address: 'tJB', value: 3_500n * ZEC }],
+    outputs: [{ address: 'tJX', pool: 'transparent', value: 7_000n * ZEC, fresh: true }], shieldedOut: 0n };
+  assert.deepEqual(rules(apply(s, tx)), []);
 });
 
 test('a quiet wallet (no usual outflow) sending 1,000 ZEC to a new address is still a first move', () => {

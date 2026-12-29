@@ -1,5 +1,5 @@
 // Reads each watched address's last 30 days of balance changes and writes labels/baselines.json (peak, usual daily
-// outflow, usual daily send count) for the watcher's fresh start. Read-only, keyless: Blockchair's public address API
+// outflow, usual daily send count, usual busiest hour) for the watcher's fresh start. Read-only, keyless: Blockchair's public address API
 // (2 request points per page of up to 10,000 entries; the free tier allows 30 requests a minute), one request every
 // 2.5 s. Usage: node tools/baselines.ts [--only <address>]
 // An address whose history can't be read in full is written with complete: false, and the watcher ignores it.
@@ -53,12 +53,13 @@ for (const a of addresses) {
     const changes = [...seen.values()];
     const b = baseline(changes, balance, tip);
     const inWindow = changes.filter((c) => c.height > 0 && c.height <= tip && tip - c.height < SPAN).length;
-    out.addresses[a] = { peak30d: b.peak30d.toString(), medianDailyOutflow: b.medianDailyOutflow.toString(), dailyOutflowTxs: b.dailyOutflowTxs, complete,
+    out.addresses[a] = { peak30d: b.peak30d.toString(), medianDailyOutflow: b.medianDailyOutflow.toString(), dailyOutflowTxs: b.dailyOutflowTxs,
+      busiestHour: b.busiestHour.toString(), complete,
       ...{ balance: balance.toString(), tip, txsInWindow: inWindow } } as BaselineFile['addresses'][string];
-    console.log(`${n}/${addresses.length} ${a} ${complete ? 'ok' : 'INCOMPLETE'} txs30d=${inWindow} peak=${b.peak30d / 100_000_000n} median/day=${b.medianDailyOutflow / 100_000_000n} sends/day=${b.dailyOutflowTxs}`);
+    console.log(`${n}/${addresses.length} ${a} ${complete ? 'ok' : 'INCOMPLETE'} txs30d=${inWindow} peak=${b.peak30d / 100_000_000n} median/day=${b.medianDailyOutflow / 100_000_000n} sends/day=${b.dailyOutflowTxs} busiest-hour=${b.busiestHour / 100_000_000n}`);
   } catch (e) {
     console.log(`${n}/${addresses.length} ${a} FAILED ${(e as Error).message}`);
-    out.addresses[a] = { peak30d: '0', medianDailyOutflow: '0', dailyOutflowTxs: 0, complete: false };
+    out.addresses[a] = { peak30d: '0', medianDailyOutflow: '0', dailyOutflowTxs: 0, busiestHour: '0', complete: false };
   }
 }
 // The file's height is the lowest one any address was read at, so the watcher's age check is never too generous.

@@ -8,7 +8,7 @@ const TIP = 4_000_000;
 const z = (n: number) => BigInt(n) * ZEC;
 
 test('an address with no moves in 30 days: the peak is what it holds, no usual outflow', () => {
-  assert.deepEqual(baseline([], z(50_000), TIP), { peak30d: z(50_000), medianDailyOutflow: 0n, dailyOutflowTxs: 0 });
+  assert.deepEqual(baseline([], z(50_000), TIP), { peak30d: z(50_000), medianDailyOutflow: 0n, dailyOutflowTxs: 0, busiestHour: 0n });
 });
 
 test('a busy wallet: the peak is the highest balance in the window, walked back from today', () => {
@@ -37,9 +37,30 @@ test('daily send counts use the median day', () => {
   assert.equal(baseline(txs, z(1_000_000), TIP).dailyOutflowTxs, 40);
 });
 
+test('the usual busiest hour: the median over 30 days of each day\'s largest 1-hour outflow, quiet days counting as zero', () => {
+  const HOUR = DEFAULTS.hourBlocks;
+  // Every day: 1,000 and 500 sent 50 blocks apart (one hour holds both), then 700 much later in the day.
+  const close = Array.from({ length: 30 }, (_, d) => [{ height: TIP - d * DAY - 5, change: -z(1_000) },
+    { height: TIP - d * DAY - 55, change: -z(500) }, { height: TIP - d * DAY - 2_000, change: -z(700) }]).flat();
+  assert.equal(baseline(close, z(100_000), TIP).busiestHour, z(1_500));
+  // The same sends an hour or more apart: the busiest hour is the largest single send.
+  const apart = close.map((x, i) => (i % 3 === 1 ? { ...x, height: x.height - HOUR } : x));
+  assert.equal(baseline(apart, z(100_000), TIP).busiestHour, z(1_000));
+  // Active on only 10 of 30 days: the usual busiest hour is 0, like the usual day.
+  assert.equal(baseline(close.slice(0, 30), z(100_000), TIP).busiestHour, 0n);
+  // Sends under the probe size are left out.
+  assert.equal(baseline(close.map((x) => ({ ...x, change: -z(4) })), z(100_000), TIP).busiestHour, 0n);
+});
+
+test('a busiest hour never spans two days, as each day is measured on its own', () => {
+  // Every day, 800 sent 10 blocks before the day boundary and 800 sent 10 blocks after it: never more than 800 in a day's hour.
+  const txs = Array.from({ length: 29 }, (_, d) => [{ height: TIP - (d + 1) * DAY + 10, change: -z(800) }, { height: TIP - (d + 1) * DAY - 9, change: -z(800) }]).flat();
+  assert.equal(baseline(txs, z(100_000), TIP).busiestHour, z(800));
+});
+
 test('moves outside the window, unmined, or above the tip are ignored', () => {
   const txs = [{ height: TIP - 30 * DAY - 1, change: -z(90_000) }, { height: 0, change: -z(90_000) }, { height: -1, change: -z(90_000) }, { height: TIP + 1, change: -z(90_000) }];
-  assert.deepEqual(baseline(txs, z(5_000), TIP), { peak30d: z(5_000), medianDailyOutflow: 0n, dailyOutflowTxs: 0 });
+  assert.deepEqual(baseline(txs, z(5_000), TIP), { peak30d: z(5_000), medianDailyOutflow: 0n, dailyOutflowTxs: 0, busiestHour: 0n });
 });
 
 test('the peak is never below what the address holds now', () => {
@@ -52,14 +73,23 @@ import { applyBaselines } from '../src/baseline.ts';
 test('baselines raise the seeds, never lower the peak below the balance, and are refused when stale', () => {
   const seeds = [{ cluster: 'tA', balance: z(10_000), peak30d: z(10_000), medianDailyOutflow: 0n, dailyOutflowTxs: 0 },
     { cluster: 'tB', balance: z(500), peak30d: z(500), medianDailyOutflow: 0n, dailyOutflowTxs: 0 }];
-  const file = { tip: TIP, addresses: { tA: { peak30d: '800000000000', medianDailyOutflow: '200000000000', dailyOutflowTxs: 30, complete: true },
-    tB: { peak30d: '9000000000000', medianDailyOutflow: '0', dailyOutflowTxs: 0, complete: false } } };
+  const file = { tip: TIP, addresses: { tA: { peak30d: '800000000000', medianDailyOutflow: '200000000000', dailyOutflowTxs: 30, busiestHour: '50000000000', complete: true },
+    tB: { peak30d: '9000000000000', medianDailyOutflow: '0', dailyOutflowTxs: 0, busiestHour: '0', complete: false } } };
   const r = applyBaselines(seeds, file, TIP + 100);
   assert.equal(r.applied, 1);
-  assert.deepEqual(r.seeds[0], { cluster: 'tA', balance: z(10_000), peak30d: z(10_000), medianDailyOutflow: z(2_000), dailyOutflowTxs: 30 }); // peak kept at the balance
+  assert.deepEqual(r.seeds[0], { cluster: 'tA', balance: z(10_000), peak30d: z(10_000), medianDailyOutflow: z(2_000), dailyOutflowTxs: 30, busiestHour: z(500) }); // peak kept at the balance
   assert.deepEqual(r.seeds[1], seeds[1]); // an incomplete history is not used
   const stale = applyBaselines(seeds, file, TIP + DAY + 1);
   assert.equal(stale.applied, 0);
   assert.match(stale.note, /older than a day/);
   assert.equal(applyBaselines(seeds, null, TIP).applied, 0);
+});
+
+test('a baselines file from before the busiest hour was recorded is not used (its busy wallets would alert on every 1,000 ZEC hour)', () => {
+  const seeds = [{ cluster: 'tA', balance: z(10_000), peak30d: z(10_000), medianDailyOutflow: 0n, dailyOutflowTxs: 0 }];
+  const old = { tip: TIP, addresses: { tA: { peak30d: '800000000000', medianDailyOutflow: '200000000000', dailyOutflowTxs: 30, complete: true } } };
+  const r = applyBaselines(seeds, old as unknown as Parameters<typeof applyBaselines>[1], TIP + 100);
+  assert.equal(r.applied, 0);
+  assert.deepEqual(r.seeds[0], seeds[0]);
+  assert.match(r.note, /busiest hour/);
 });

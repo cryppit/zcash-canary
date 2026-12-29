@@ -15,13 +15,15 @@ export interface TxOut { address: string | null; pool: Pool; value: Zat; fresh: 
 /** `height` is the block height, or the next height for a mempool sighting. `shieldedOut`: value leaving shielded pools. */
 export interface Tx { txid: string; height: number; seen: 'mempool' | 'block'; inputs: TxIn[]; outputs: TxOut[]; shieldedOut: Zat }
 export interface Watch { address: string; cluster: string }
-export interface ClusterSeed { cluster: string; balance: Zat; peak30d: Zat; medianDailyOutflow: Zat; dailyOutflowTxs: number }
+/** `busiestHour`: the usual busiest hour's outflow (tools/baselines.ts); 0 when unknown. */
+export interface ClusterSeed { cluster: string; balance: Zat; peak30d: Zat; medianDailyOutflow: Zat; dailyOutflowTxs: number; busiestHour?: Zat }
 
 export interface Config {
   floor: Zat; deshieldFloor: Zat; busySends: number;
   zatBands: Zat[]; pctBands: number[];
   incidentBlocks: number; probeMax: Zat; probeLinkBlocks: number; dustMax: Zat;
   drainPct: number; drainBlocks: number; burstWindow: number; burstFactor: number; burstMin: number; dailyBlocks: number;
+  hourBlocks: number; busyHourFactor: number; busyDayFactor: number;
 }
 // 25 s blocks: 144 = 1 hour, 36 = 15 minutes, 3456 = 24 hours.
 export const DEFAULTS: Config = {
@@ -31,6 +33,10 @@ export const DEFAULTS: Config = {
   zatBands: [1_000n * ZEC, 10_000n * ZEC, 100_000n * ZEC], pctBands: [25, 50, 90],
   incidentBlocks: 3456, probeMax: 5n * ZEC, probeLinkBlocks: 3456, dustMax: ZEC / 100n,
   drainPct: 90, drainBlocks: 144, burstWindow: 36, burstFactor: 10, burstMin: 5, dailyBlocks: 3456,
+  // A wallet that sends on most days is judged by the hour: 3x its usual busiest hour or an hour that empties it, or 10x
+  // its usual day (30 days of the 12 busiest watched wallets replayed: 33 routine first moves instead of 153, and a send
+  // of the whole balance at 200 random moments per wallet alerted every time).
+  hourBlocks: 144, busyHourFactor: 3, busyDayFactor: 10,
 };
 
 export type Rule = 'first_move' | 'escalation' | 'drain' | 'burst' | 'warning' | 'deshield' | 'status';
@@ -44,7 +50,7 @@ export interface Alert {
 
 interface Incident { id: string; opened: number; cumulative: Zat; zatBand: number; pctBand: number; txids: string[]; drained: boolean }
 interface ClusterState {
-  balance: Zat; peak30d: Zat; medianDailyOutflow: Zat; dailyOutflowTxs: number;
+  balance: Zat; peak30d: Zat; medianDailyOutflow: Zat; dailyOutflowTxs: number; busiestHour: Zat;
   freshSends: number[]; // heights of small sends to new addresses in the last day
   window: Array<{ txid: string; height: number; net: Zat; dest: Destination; sources: string[] }>;
   incident?: Incident; history: Array<{ height: number; balance: Zat }>;
@@ -66,7 +72,7 @@ export function initState(config: Config, watches: Watch[], seeds: ClusterSeed[]
   const clusters = new Map<string, ClusterState>();
   for (const s of seeds) {
     clusters.set(s.cluster, { balance: s.balance, peak30d: s.peak30d, medianDailyOutflow: s.medianDailyOutflow, dailyOutflowTxs: s.dailyOutflowTxs,
-      freshSends: [], window: [], history: [], probes: [], paid: new Set(), outflowHeights: [] });
+      busiestHour: s.busiestHour ?? 0n, freshSends: [], window: [], history: [], probes: [], paid: new Set(), outflowHeights: [] });
   }
   return { config, configHash: sha(json(config)), watch, clusters, seen: new Map(), alias: new Map() };
 }
@@ -87,7 +93,7 @@ function join(s: State, into: string, from: string, height: number) {
   if (!a) { s.clusters.set(into, b); return; }
   const byHeight = <T extends { height: number }>(x: T[]) => x.sort((p, q) => p.height - q.height);
   a.balance += b.balance; a.peak30d += b.peak30d; // the sum of the peaks: an upper bound on the wallet's peak
-  a.medianDailyOutflow += b.medianDailyOutflow; a.dailyOutflowTxs += b.dailyOutflowTxs;
+  a.medianDailyOutflow += b.medianDailyOutflow; a.dailyOutflowTxs += b.dailyOutflowTxs; a.busiestHour += b.busiestHour;
   a.freshSends = [...a.freshSends, ...b.freshSends].sort((p, q) => p - q);
   a.window = byHeight([...a.window, ...b.window]);
   a.history = [{ height, balance: a.balance }]; // drains are measured from the join on, against the joined balance
@@ -196,18 +202,34 @@ export function apply(s: State, tx: Tx): Alert[] {
       }
     } else {
       const sum = cs.window.reduce((t, w) => t + w.net, 0n);
-      const meaningful = sum * 100n >= 25n * cs.peak30d
-        || (cs.medianDailyOutflow > 0n && sum >= 10n * cs.medianDailyOutflow)
-        // A new address, the shielded pool or a tested address counts only once the move is at least a usual day's outflow:
-        // a busy wallet pays new addresses all day (live 28 Dec). A quiet wallet's usual day is 0, so it always counts.
-        || (cs.window.some((w) => w.dest !== 'known') && sum >= cs.medianDailyOutflow);
-      if (sum >= floor && meaningful) {
-        const zb = bandIndex(sum, c), pb = pctIndex(sum, cs.peak30d, c);
+      // The sends that make the move: the whole day for a quiet wallet; for a busy one, the last hour unless the day is
+      // what stands out (so a theft isn't reported with a day of routine withdrawals mixed in).
+      let move = cs.window, total = sum, meaningful: boolean;
+      if (cs.medianDailyOutflow > 0n) {
+        // A wallet that sends on most days: half of its days are above its usual day, and an exchange pays new addresses
+        // all day, so a quarter of the peak or a new address says nothing. An hour far above its usual busiest hour does, and
+        // so does an hour that empties it (drainPct of what it held before the hour): a hot wallet holding less than its
+        // busiest hour is topped up, not emptied.
+        const hour = cs.window.filter((w) => tx.height - w.height < c.hourBlocks);
+        const hourSum = hour.reduce((t, w) => t + w.net, 0n);
+        const need = BigInt(c.busyHourFactor) * cs.busiestHour;
+        const emptied = hourSum >= floor && cs.balance * 100n <= BigInt(100 - c.drainPct) * (cs.balance + hourSum);
+        const byHour = emptied || hourSum >= (need > floor ? need : floor);
+        meaningful = byHour || sum >= BigInt(c.busyDayFactor) * cs.medianDailyOutflow;
+        if (byHour) { move = hour; total = hourSum; }
+      } else {
+        // A quiet wallet (no usual outflow): a quarter of its peak, or any move to a new address, the shielded pool or a
+        // tested address.
+        meaningful = sum * 100n >= 25n * cs.peak30d
+          || cs.window.some((w) => w.dest !== 'known');
+      }
+      if (total >= floor && meaningful) {
+        const zb = bandIndex(total, c), pb = pctIndex(total, cs.peak30d, c);
         const id = `${tx.txid}:first_move:${cluster}`;
-        cs.incident = { id, opened: tx.height, cumulative: sum, zatBand: zb, pctBand: pb, txids: cs.window.map((w) => w.txid), drained: false };
+        cs.incident = { id, opened: tx.height, cumulative: total, zatBand: zb, pctBand: pb, txids: move.map((w) => w.txid), drained: false };
         const band = pb > 0 ? `${c.pctBands[pb - 1]}%` : zb > 0 ? zecLabel(c.zatBands[zb - 1]) : undefined;
-        emit({ id, rule: 'first_move', cluster, sources: [...new Set(cs.window.flatMap((w) => w.sources))].sort(), txids: cs.window.map((w) => w.txid),
-          amountZat: sum, cumulativeZat: sum, fractionOfPeak: fraction(sum, cs.peak30d), destination: dest, ...(band ? { band } : {}), incident: id,
+        emit({ id, rule: 'first_move', cluster, sources: [...new Set(move.flatMap((w) => w.sources))].sort(), txids: move.map((w) => w.txid),
+          amountZat: total, cumulativeZat: total, fractionOfPeak: fraction(total, cs.peak30d), destination: dest, ...(band ? { band } : {}), incident: id,
           ...(probe ? { probeTxid: probe.txid } : {}) });
       }
     }
