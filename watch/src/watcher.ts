@@ -15,6 +15,10 @@ const FRESH_CACHE_MAX = 50_000; // addresses known to have history; a busy walle
 export const PREVOUT_MAX = 64;
 /** Coins one pull takes; a fuller answer is counted (pullsCut): the wallet's balance then reads low. */
 export const PULL_MAX = 5_000;
+/** A failed pull is retried per address after 2, 4, 8 ... (at most 64) blocks, and given up after this many retries. */
+export const PULL_TRIES = 8;
+const PULL_BACKOFF_MAX = 64;
+const CREDITED_MAX = 50_000; // coins counted ahead of their own transaction; forgetting one only risks counting it twice
 import { parseRaw, type Parsed } from './txparse.ts';
 import { decode, encode } from './checkpoint.ts';
 
@@ -22,14 +26,16 @@ export interface PulledUtxo { txid: string; index: number; address: string; valu
 export interface Chain {
   getTransaction(txid: string): Promise<string>;                  // raw hex
   hasHistoryBefore(address: string, height: number): Promise<boolean>; // any mined transaction touching it below `height`
-  /** The unspent coins of these t-addresses at the server's tip (GetAddressUtxos). The backtest has none: no pulls. */
-  getAddressUtxos?(addresses: string[]): Promise<PulledUtxo[]>;
+  /** The unspent coins of these t-addresses at the server's tip (GetAddressUtxos), from a server whose tip is at least
+   * `minHeight`, and that tip. The backtest has none: no pulls. */
+  getAddressUtxos?(addresses: string[], minHeight: number): Promise<{ tip: number; utxos: PulledUtxo[] }>;
 }
 export interface Utxo { txid: string; index: number; address: string; value: bigint }
 export interface Counts {
   mempoolTxs: number; blockTxs: number; watchedSpends: number; deposits: number; freshLookups: number;
   // Joining co-spenders (absent in checkpoints from before 30 Dec 2026).
   joined?: number; prevoutLookups?: number; prevoutErrors?: number; prevoutSkipped?: number; pulls?: number; pullErrors?: number; pullsCut?: number;
+  pullsAbandoned?: number;
 }
 type Count = keyof Counts;
 /** offHash: times this server reported a block that differs from the one the others confirmed at that height. */
@@ -58,12 +64,15 @@ export class Watcher {
   private blocks = new Map<number, Block>();
   private safe: number | null = null;
   private freshCache = new Map<string, boolean>();
-  private pending = new Set<string>(); // joined t-addresses whose coins are still to be pulled
+  private pending = new Map<string, { tries: number; next: number }>(); // joined t-addresses whose pull failed: retry at `next`
+  private spentIn = new Map<string, string[]>(); // every coin each transaction we built spends, read or not
+  private spentAll = new Set<string>();           // the same, as one set
+  private credited = new Set<string>();           // coins counted before their own transaction was read (pull, earlier read)
   private rescueUntil = 0; // unknown inputs are read up to this height (and while a pull is pending)
   private cur?: { height: number; handled: Set<string> }; // the block being read and its transactions done so far
   private queue: Promise<unknown> = Promise.resolve();
   private h: Health = { confirmedHeight: 0, safeHeight: 0, disagreements: 0, reorgs: 0, counts: { mempoolTxs: 0, blockTxs: 0, watchedSpends: 0, deposits: 0, freshLookups: 0,
-    joined: 0, prevoutLookups: 0, prevoutErrors: 0, prevoutSkipped: 0, pulls: 0, pullErrors: 0, pullsCut: 0 }, hosts: {} };
+    joined: 0, prevoutLookups: 0, prevoutErrors: 0, prevoutSkipped: 0, pulls: 0, pullErrors: 0, pullsCut: 0, pullsAbandoned: 0 }, hosts: {} };
   private bump(k: Count, n = 1) { this.h.counts[k] = (this.h.counts[k] ?? 0) + n; }
 
   constructor(o: WatcherOptions) {
@@ -79,7 +88,7 @@ export class Watcher {
       const mempool = [...this.mempool].filter(([txid]) => this.built.has(txid)); // only transactions that touched the watch
       return encode({ v: 1, configHash: e.configHash, watchHash: watchHash(e.watch), safe: this.safe,
         engine: { clusters: e.clusters, seen: e.seen, alias: e.alias, joined: e.joined }, index: this.index,
-        pending: this.pending, rescueUntil: this.rescueUntil,
+        pending: this.pending, rescueUntil: this.rescueUntil, spentIn: this.spentIn, credited: this.credited,
         spentBy: new Map([...this.spentBy].filter(([txid]) => this.mempool.has(txid))), built: this.built, mempool: new Map(mempool),
         freshCache: this.freshCache, blocks: this.blocks, health: this.h });
     });
@@ -90,7 +99,7 @@ export class Watcher {
   static restore(text: string, o: WatcherOptions): Watcher {
     const s = decode(text) as {
       v: number; configHash: string; watchHash: string; safe: number | null; engine: Pick<State, 'clusters' | 'seen'> & Partial<Pick<State, 'alias' | 'joined'>>;
-      pending?: Set<string>; rescueUntil?: number;
+      pending?: Watcher['pending']; rescueUntil?: number; spentIn?: Watcher['spentIn']; credited?: Watcher['credited'];
       index: Watcher['index']; spentBy: Watcher['spentBy']; built: Watcher['built']; mempool: Watcher['mempool'];
       freshCache: Watcher['freshCache']; blocks: Watcher['blocks']; health: Health;
     };
@@ -100,7 +109,8 @@ export class Watcher {
     Object.assign(o.engine, s.engine);
     const w = new Watcher({ ...o, utxos: [], startHeight: undefined });
     Object.assign(w, { index: s.index, spentBy: s.spentBy, built: s.built, mempool: s.mempool, freshCache: s.freshCache,
-      blocks: s.blocks, safe: s.safe, h: s.health, pending: s.pending ?? new Set<string>(), rescueUntil: s.rescueUntil ?? 0 });
+      blocks: s.blocks, safe: s.safe, h: s.health, pending: s.pending ?? new Map(), rescueUntil: s.rescueUntil ?? 0,
+      spentIn: s.spentIn ?? new Map(), spentAll: new Set([...(s.spentIn ?? new Map<string, string[]>()).values()].flat()), credited: s.credited ?? new Set() });
     return w;
   }
   health(): Health { return structuredClone(this.h); }
@@ -167,17 +177,29 @@ export class Watcher {
         if (m.expiry === 0 || m.expiry > this.safe) continue;
         this.mempool.delete(txid);
         for (const [k, v] of this.spentBy.get(txid) ?? []) this.index.set(k, v);
+        this.unspend(txid);
         for (const a of dropped(this.o.engine, txid)) this.o.emit(a);
       }
       // Forget transactions settled more than two days below the safe height: a reorg that deep does not happen, and
       // without this the checkpoint grows by every busy wallet's sends, forever.
       const keepFrom = this.safe - 2 * this.o.engine.config.incidentBlocks;
-      for (const [txid, t] of this.built) if (t.height < keepFrom && !this.mempool.has(txid)) { this.built.delete(txid); forget(this.o.engine, txid); }
+      for (const [txid, t] of this.built) if (t.height < keepFrom && !this.mempool.has(txid)) {
+        this.built.delete(txid); forget(this.o.engine, txid); this.unspend(txid); this.spentBy.delete(txid);
+      }
       // Keep every block above the safe height (a stuck height must not lose the confirmed blocks after it).
       for (const old of [...this.blocks.keys()]) if (old < Math.min(this.safe ?? height, height - 200)) this.blocks.delete(old);
-      // A pull that failed earlier: try again now, taking coins mined up to the safe height.
-      if (this.pending.size) await this.pull([...this.pending], 'mempool', this.safe + 1);
+      // Pulls that failed earlier: each address on its own, when its wait is over.
+      for (const [a, p] of [...this.pending]) if (this.safe >= p.next) await this.pull([a], height);
     });
+  }
+
+  private unspend(txid: string) {
+    for (const k of this.spentIn.get(txid) ?? []) this.spentAll.delete(k);
+    this.spentIn.delete(txid);
+  }
+  private remember(k: string) {
+    this.credited.add(k);
+    for (const x of this.credited) { if (this.credited.size <= CREDITED_MAX) break; this.credited.delete(x); }
   }
 
   /** Unknown inputs are read from their previous transactions in a transaction that spends a watched coin, and in every
@@ -186,32 +208,41 @@ export class Watcher {
     return !!this.o.chain.getAddressUtxos && (this.pending.size > 0 || height <= this.rescueUntil);
   }
 
-  /** One GetAddressUtxos call for newly joined t-addresses, after the alert. Takes the coins mined at heights already read
-   * (below the block being read, or earlier in it; for a mempool sighting, up to the safe height); newer ones arrive with
-   * their block as outputs to a joined address. Skips coins already indexed or spent by a mempool transaction we hold. */
-  private async pull(addresses: string[], seen: 'mempool' | 'block', height: number) {
+  /** One GetAddressUtxos call for newly joined t-addresses, after the alert, answered by a server whose tip is at least the
+   * height we have read (a server behind us would list coins we have seen spent, and miss ones we have seen arrive).
+   * Every unspent coin it lists is taken, whatever its height, except coins already indexed, spent by a transaction we
+   * built, or counted already. A coin from a block not read yet is remembered as counted, so reading it adds nothing. */
+  private async pull(addresses: string[], height: number) {
     const get = this.o.chain.getAddressUtxos;
     if (!get || !addresses.length) return;
     const e = this.o.engine;
+    const minHeight = Math.max(this.h.confirmedHeight, this.safe ?? 0, this.cur?.height ?? 0);
     this.bump('pulls');
-    let got: PulledUtxo[];
-    try { got = await get(addresses); } catch { this.bump('pullErrors'); for (const a of addresses) this.pending.add(a); return; }
+    let got: { tip: number; utxos: PulledUtxo[] };
+    try {
+      got = await get(addresses, minHeight);
+      if (got.tip < minHeight) throw new Error(`the server's tip ${got.tip} is below ${minHeight}`);
+    } catch {
+      this.bump('pullErrors');
+      for (const a of addresses) {
+        const p = this.pending.get(a) ?? { tries: 0, next: 0 };
+        p.tries++;
+        if (p.tries > PULL_TRIES) { this.pending.delete(a); this.bump('pullsAbandoned'); continue; }
+        p.next = (this.safe ?? height) + Math.min(PULL_BACKOFF_MAX, 2 ** p.tries);
+        this.pending.set(a, p);
+      }
+      return;
+    }
     for (const a of addresses) this.pending.delete(a);
-    if (got.length >= PULL_MAX) this.bump('pullsCut');
-    const tip = Math.max(height, ...Object.values(this.h.hosts).map((x) => x.height));
+    if (got.utxos.length >= PULL_MAX) this.bump('pullsCut');
+    const tip = Math.max(height, got.tip, ...Object.values(this.h.hosts).map((x) => x.height));
     this.rescueUntil = Math.max(this.rescueUntil, tip + 1);
-    const held = new Set<string>();
-    for (const [txid, entries] of this.spentBy) if (this.mempool.has(txid)) for (const [k] of entries) held.add(k);
-    const upTo = this.safe ?? height - 1;
-    for (const u of got) {
+    for (const u of got.utxos) {
       const k = key(u.txid, u.index);
-      if (!e.joined.has(u.address) || this.index.has(k) || held.has(k)) continue;
-      const read = seen === 'block' && this.cur
-        ? u.height < this.cur.height || (u.height === this.cur.height && this.cur.handled.has(u.txid))
-        : u.height <= upTo;
-      if (!read) continue;
+      if (!e.joined.has(u.address) || this.index.has(k) || this.spentAll.has(k) || this.credited.has(k)) continue;
       this.index.set(k, { address: u.address, value: u.value });
       credit(e, u.address, u.value);
+      this.remember(k);
     }
   }
 
@@ -272,23 +303,31 @@ export class Watcher {
       if (prev?.address) inputs.push({ address: prev.address, value: prev.value });
     }
     const needFresh = spends.length > 0 || deshield;
+    const joining = new Set(spends.length ? inputs.map((i) => i.address) : []); // every input joins: not a new address
     const outputs: Tx['outputs'] = [];
     for (const o of p.outputs) {
-      const watched = isWatched(e, o.address);
+      const watched = isWatched(e, o.address) || (!!o.address && joining.has(o.address));
       const isFresh = needFresh && !watched && !!o.address && (o.pq ? true : await this.fresh(o.address, height));
-      outputs.push({ address: o.address, pool: o.pq ? 'pq' : 'transparent', value: o.value, fresh: isFresh });
+      const counted = this.credited.has(key(p.txid, o.index));
+      outputs.push({ address: o.address, pool: o.pq ? 'pq' : 'transparent', value: o.value, fresh: isFresh, ...(counted ? { counted } : {}) });
     }
     if (p.shieldedIn > 0n) outputs.push({ address: null, pool: 'ironwood', value: p.shieldedIn, fresh: false }); // since NU8 new shielding goes to Ironwood (ZIP 219)
     const tx: Tx = { txid: p.txid, height, seen, inputs, outputs, shieldedOut: p.shieldedOut };
     this.built.set(p.txid, tx);
 
     this.spentBy.set(p.txid, spends.map((r) => [r.k, r.v])); // a drop puts them all back in the index
+    const ins = p.inputs.map((i) => key(i.prevTxid, i.prevIndex)); // read or not: a pull must never bring them back
+    this.spentIn.set(p.txid, ins); for (const k of ins) this.spentAll.add(k);
     for (const r of resolved) this.index.delete(r.k);
+    for (const r of extra) if (!e.watch.has(r.v.address)) this.remember(r.k); // credited below: counted from now on
     for (const a of apply(e, tx)) this.o.emit(a);
-    for (const o of p.outputs) if (o.address && isWatched(e, o.address)) this.index.set(key(p.txid, o.index), { address: o.address, value: o.value });
+    for (const o of p.outputs) {
+      const k = key(p.txid, o.index);
+      if (o.address && isWatched(e, o.address) && !this.spentAll.has(k)) this.index.set(k, { address: o.address, value: o.value });
+    }
     // New joins: count them, then pull their other coins (t-addresses only: a PQ coin carries a commitment, not an address).
     const joinedNow = [...new Set(inputs.map((i) => i.address))].filter((a) => !before.has(a) && e.joined.has(a));
     if (joinedNow.length) this.bump('joined', joinedNow.length);
-    await this.pull(joinedNow.filter((a) => !a.startsWith('pq:')), seen, height);
+    await this.pull(joinedNow.filter((a) => !a.startsWith('pq:')), height);
   }
 }

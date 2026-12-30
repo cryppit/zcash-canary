@@ -95,3 +95,11 @@ test('credit on an address nobody watches or joined does nothing', () => {
   credit(s, 'tZ', 9n * ZEC);
   assert.equal(bal(s, 'tW'), 3_000n * ZEC);
 });
+
+test('an output the watcher already counted (pulled or read earlier) is not credited again when its transaction is read', () => {
+  const s = state(['tW', 3_000n]);
+  apply(s, tx('c1', 100, [['tW', 1n], ['tX', 1n, 'credit']], [out('tW', 2n, false)]));
+  credit(s, 'tX', 7n * ZEC);
+  apply(s, tx('d1', 110, [['tOUT', 8n]], [{ address: 'tX', pool: 'transparent', value: 7n * ZEC, fresh: false, counted: true }, out('tW', 1n, false)]));
+  assert.equal(bal(s, 'tW'), 3_009n * ZEC); // 3,000 + tX's 1 + the pulled 7 + 1 new: the counted 7 once
+});

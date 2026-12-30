@@ -54,6 +54,9 @@ is read too.
   arrive.
 - At most 64 earlier transactions are read to find the senders of one transaction's other inputs, and at most 5,000
   coins are pulled per join; anything over that is counted in the watcher's health, and the wallet's balance reads low.
+- A pull is only taken from a server that has reached the height the watcher has read. One that fails is retried for
+  that address after 2, 4, 8 ... (at most 64) blocks and given up after 8 retries (counted); until then the watcher reads
+  the senders of every transaction's inputs, so a joined address's sends are not missed meanwhile.
 
 ## Checked against real data
 
@@ -108,6 +111,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (160 tests: engine rules and published negative cases, joined senders, watcher,
+`npm run test:watch` from the root (168 tests: engine rules and published negative cases, joined senders, watcher,
 reorgs, checkpoints, feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.

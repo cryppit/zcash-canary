@@ -1,5 +1,5 @@
 // The Chain port over public lightwalletd servers, with failover. Shared by the live watcher and the backtest.
-import { call, displayTxid, getTransaction } from '../../src/lightwalletd.ts';
+import { call, displayTxid, getLatestHeight, getTransaction } from '../../src/lightwalletd.ts';
 import { all, bytes, decode, fieldBytes, fieldVarint, message, num, str } from '../../src/proto.ts';
 import { PULL_MAX, type Chain, type PulledUtxo } from './watcher.ts';
 
@@ -38,7 +38,12 @@ export function lightChain(hosts: string[] = DEFAULT_HOSTS): Chain {
       return false;
     }).catch(() => true), // if no server can say, treat it as known: never call an address fresh without evidence
     // One call for all the addresses; a failure is the watcher's to retry (it keeps reading inputs meanwhile).
-    getAddressUtxos: (addresses) => anyHost(hosts, async (h) =>
-      parseAddressUtxos((await call(h, 'GetAddressUtxos', addressUtxosRequest(addresses, PULL_MAX), { timeoutMs: 30_000 })).msgs[0] ?? new Uint8Array())),
+    // The server's tip is read first: one behind the watcher is skipped (it would list coins already seen spent).
+    getAddressUtxos: (addresses, minHeight) => anyHost(hosts, async (h) => {
+      const tip = await getLatestHeight(h);
+      if (tip < minHeight) throw new Error(`${h}: tip ${tip} is below ${minHeight}`);
+      const r = await call(h, 'GetAddressUtxos', addressUtxosRequest(addresses, PULL_MAX), { timeoutMs: 30_000 });
+      return { tip, utxos: parseAddressUtxos(r.msgs[0] ?? new Uint8Array()) };
+    }),
   };
 }

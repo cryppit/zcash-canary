@@ -13,7 +13,8 @@ export const ZEC = 100_000_000n;
 export type Pool = 'transparent' | 'pq' | 'sapling' | 'orchard' | 'ironwood';
 /** `credit`: a coin the wallet's balance did not include yet (resolved from its previous transaction, not the coin index). */
 export interface TxIn { address: string; value: Zat; credit?: boolean }
-export interface TxOut { address: string | null; pool: Pool; value: Zat; fresh: boolean }
+/** `counted`: already in its wallet's balance (the watcher pulled it, or read it from this transaction before). */
+export interface TxOut { address: string | null; pool: Pool; value: Zat; fresh: boolean; counted?: boolean }
 /** `height` is the block height, or the next height for a mempool sighting. `shieldedOut`: value leaving shielded pools. */
 export interface Tx { txid: string; height: number; seen: 'mempool' | 'block'; inputs: TxIn[]; outputs: TxOut[]; shieldedOut: Zat }
 export interface Watch { address: string; cluster: string }
@@ -282,7 +283,7 @@ export function apply(s: State, tx: Tx): Alert[] {
   const received = new Map<string, Zat>();
   for (const o of tx.outputs) {
     const u = unitOf(s, o.address);
-    if (!u || spent.has(u)) continue;
+    if (!u || spent.has(u) || o.counted) continue;
     received.set(u, (received.get(u) ?? 0n) + o.value);
   }
   for (const [cluster, zat] of [...received].sort(([a], [b]) => a.localeCompare(b))) {
