@@ -4,13 +4,15 @@
 // probes never arm anything; change back to the same cluster is netted out). Addresses only: one floor for every
 // address, no owner names or exchange flags (forum t/60424 post 17); live, each address is its own cluster.
 // Several watched units spending together in one transaction are one wallet from then on (common-input ownership, read
-// from the chain, never from a label; forum t/60424 post 19), so change back to any of them nets out.
+// from the chain, never from a label; forum t/60424 post 19), so change back to any of them nets out. An address we
+// don't watch that spends alongside a watched one joins that wallet the same way (t/60424 posts 21 and 23).
 import { createHash } from 'node:crypto';
 
 export type Zat = bigint;
 export const ZEC = 100_000_000n;
 export type Pool = 'transparent' | 'pq' | 'sapling' | 'orchard' | 'ironwood';
-export interface TxIn { address: string; value: Zat }
+/** `credit`: a coin the wallet's balance did not include yet (resolved from its previous transaction, not the coin index). */
+export interface TxIn { address: string; value: Zat; credit?: boolean }
 export interface TxOut { address: string | null; pool: Pool; value: Zat; fresh: boolean }
 /** `height` is the block height, or the next height for a mempool sighting. `shieldedOut`: value leaving shielded pools. */
 export interface Tx { txid: string; height: number; seen: 'mempool' | 'block'; inputs: TxIn[]; outputs: TxOut[]; shieldedOut: Zat }
@@ -62,6 +64,7 @@ export interface State {
   config: Config; configHash: string; watch: Map<string, Watch>; clusters: Map<string, ClusterState>;
   seen: Map<string, Seen>;
   alias: Map<string, string>; // a unit joined into another by a shared spend -> the unit it joined
+  joined: Map<string, string>; // an address not on the watch list that spent with a watched one -> the unit it joined
 }
 
 const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x instanceof Set ? [...x] : x));
@@ -74,7 +77,7 @@ export function initState(config: Config, watches: Watch[], seeds: ClusterSeed[]
     clusters.set(s.cluster, { balance: s.balance, peak30d: s.peak30d, medianDailyOutflow: s.medianDailyOutflow, dailyOutflowTxs: s.dailyOutflowTxs,
       busiestHour: s.busiestHour ?? 0n, freshSends: [], window: [], history: [], probes: [], paid: new Set(), outflowHeights: [] });
   }
-  return { config, configHash: sha(json(config)), watch, clusters, seen: new Map(), alias: new Map() };
+  return { config, configHash: sha(json(config)), watch, clusters, seen: new Map(), alias: new Map(), joined: new Map() };
 }
 
 const fraction = (part: Zat, whole: Zat) => (whole > 0n ? Number((part * 10_000n) / whole) / 10_000 : 0);
@@ -82,7 +85,21 @@ const bandIndex = (cum: Zat, c: Config) => c.zatBands.filter((b) => cum >= b).le
 const pctIndex = (cum: Zat, peak: Zat, c: Config) => (peak > 0n ? c.pctBands.filter((p) => cum * 100n >= BigInt(p) * peak).length : 0);
 const zecLabel = (z: Zat) => `${z / ZEC} ZEC`;
 const root = (s: State, unit: string) => { let k = unit; while (s.alias.has(k)) k = s.alias.get(k)!; return k; };
-const unitOf = (s: State, address: string | null) => { const w = address ? s.watch.get(address) : undefined; return w ? root(s, w.cluster) : undefined; };
+const unitOf = (s: State, address: string | null) => {
+  if (!address) return undefined;
+  const u = s.watch.get(address)?.cluster ?? s.joined.get(address);
+  return u === undefined ? undefined : root(s, u);
+};
+/** On the watch list, or joined to a watched wallet by a shared spend. */
+export const isWatched = (s: State, address: string | null): boolean => unitOf(s, address) !== undefined;
+
+/** Coins of a watched or joined address that its wallet's balance did not include (pulled after a join): adds them to
+ * the balance and to the peak (the wallet held them all along). Does nothing for an address nobody watches. */
+export function credit(s: State, address: string, zat: Zat): void {
+  const u = unitOf(s, address); const cs = u === undefined ? undefined : s.clusters.get(u);
+  if (!cs || zat <= 0n) return;
+  cs.balance += zat; cs.peak30d += zat;
+}
 
 /** Joins unit `from` into `into`: balances, baselines, open incident and recent history become the wallet's. */
 function join(s: State, into: string, from: string, height: number) {
@@ -137,9 +154,14 @@ export function apply(s: State, tx: Tx): Alert[] {
     return full;
   };
 
-  // Watched units spending together are one wallet: join them (into the first by name) before netting.
+  // Watched units spending together are one wallet: join them (into the first by name) before netting. Any other address
+  // spending in the same transaction joins that wallet too, and coins its balance did not include are added first.
   const spenders = [...new Set(tx.inputs.map((i) => unitOf(s, i.address)).filter((u): u is string => !!u))].sort();
   for (const u of spenders.slice(1)) join(s, spenders[0], u, tx.height);
+  if (spenders.length) {
+    for (const i of tx.inputs) if (!isWatched(s, i.address)) s.joined.set(i.address, spenders[0]);
+    for (const i of tx.inputs) if (i.credit) credit(s, i.address, i.value);
+  }
 
   // Net outflow per watched cluster: what its addresses spent minus what came back to them (change, consolidation).
   const spent = new Map<string, { zat: Zat; sources: Set<string> }>();
@@ -272,14 +294,14 @@ export function apply(s: State, tx: Tx): Alert[] {
 
   // Deshield: a large exit from the shielded pools landing on fresh transparent addresses.
   if (tx.shieldedOut >= c.deshieldFloor) {
-    const land = tx.outputs.filter((o) => o.fresh && o.address && (o.pool === 'transparent' || o.pool === 'pq') && !s.watch.has(o.address));
+    const land = tx.outputs.filter((o) => o.fresh && o.address && (o.pool === 'transparent' || o.pool === 'pq') && !isWatched(s, o.address));
     const zat = land.reduce((t, o) => t + o.value, 0n);
     if (zat >= c.deshieldFloor) {
       emit({ id: `${tx.txid}:deshield`, rule: 'deshield', cluster: 'shielded-pools', sources: [], txids: [tx.txid], amountZat: zat, destination: 'fresh' });
     }
   }
   // Look-alike dust: a tiny deposit into a watched cluster from an address mimicking one the cluster paid before.
-  if (tx.inputs.length && tx.inputs.every((i) => !s.watch.has(i.address))) {
+  if (tx.inputs.length && tx.inputs.every((i) => !isWatched(s, i.address))) {
     const sender = tx.inputs[0].address;
     for (const o of tx.outputs) {
       const u = unitOf(s, o.address);
