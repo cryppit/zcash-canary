@@ -1,7 +1,7 @@
 // The Chain port over public lightwalletd servers, with failover. Shared by the live watcher and the backtest.
-import { call, getTransaction } from '../../src/lightwalletd.ts';
-import { fieldBytes, fieldVarint, message } from '../../src/proto.ts';
-import type { Chain } from './watcher.ts';
+import { call, displayTxid, getTransaction } from '../../src/lightwalletd.ts';
+import { all, bytes, decode, fieldBytes, fieldVarint, message, num, str } from '../../src/proto.ts';
+import { PULL_MAX, type Chain, type PulledUtxo } from './watcher.ts';
 
 // Three operators and two server programs (probe of 28 Dec 2026, tools/probe.ts: all five calls identical):
 // zec.rocks (ECC lightwalletd), Cake Wallet (ECC lightwalletd), Zcash Labs' fastz.cash (Ztreamer). ZecBlock's server
@@ -15,6 +15,17 @@ export async function anyHost<T>(hosts: string[], f: (h: string) => Promise<T>):
   throw last;
 }
 
+/** GetAddressUtxosArg: addresses (1, repeated), startHeight (2), maxEntries (3). */
+export const addressUtxosRequest = (addresses: string[], max: number) =>
+  message(...addresses.map((a) => fieldBytes(1, new TextEncoder().encode(a))), fieldVarint(2, 1), fieldVarint(3, max));
+
+/** GetAddressUtxosReplyList: each reply is txid (1, protocol byte order), index (2), script (3), valueZat (4), height (5),
+ * address (6). Byte order checked live on 30 Dec 2026 against GetTransaction on lightwalletd and Ztreamer. */
+export function parseAddressUtxos(list: Uint8Array): PulledUtxo[] {
+  return all(decode(list), 1).map(decode).map((u) => ({
+    txid: displayTxid(bytes(u, 1)), index: Number(num(u, 2)), address: str(u, 6), value: num(u, 4), height: Number(num(u, 5)) }));
+}
+
 export function lightChain(hosts: string[] = DEFAULT_HOSTS): Chain {
   return {
     getTransaction: (txid) => anyHost(hosts, async (h) => (await getTransaction(h, txid)).hex),
@@ -26,5 +37,8 @@ export function lightChain(hosts: string[] = DEFAULT_HOSTS): Chain {
       if (r.cut) throw new Error(`${h}: no answer on ${address}'s history within 6 s`);
       return false;
     }).catch(() => true), // if no server can say, treat it as known: never call an address fresh without evidence
+    // One call for all the addresses; a failure is the watcher's to retry (it keeps reading inputs meanwhile).
+    getAddressUtxos: (addresses) => anyHost(hosts, async (h) =>
+      parseAddressUtxos((await call(h, 'GetAddressUtxos', addressUtxosRequest(addresses, PULL_MAX), { timeoutMs: 30_000 })).msgs[0] ?? new Uint8Array())),
   };
 }

@@ -12,8 +12,12 @@ The 300 largest transparent addresses by balance, from ZecBlock's rich list, che
 (`labels/watchlist.ts`; rebuilt weekly). Addresses and balances only: the feed never names an owner, and who holds an
 address is for the reader to work out.
 
-Each address counts on its own until several watched addresses spend together in one transaction; from then on they count
-as one wallet (common-input ownership, read from the chain), so change sent back to any of them nets out.
+Each address counts on its own until it spends together with other addresses in one transaction; from then on they count
+as one wallet (common-input ownership, read from the chain), so change sent back to any of them nets out. An address
+that is not on the list joins the wallet the same way: its coins in that transaction count in the move, the watcher
+pulls its other unspent coins with one light-wallet call right after the alert, and its later sends count against the
+wallet. Joins are permanent and chain on (an address that joined can bring in the next one), for t-addresses and
+post-quantum (Bonsai) inputs alike.
 
 ## The rules
 
@@ -43,6 +47,13 @@ is read too.
   tenth behind looks like a normal hour.
 - Alerts describe transactions, not intent: a wallet rotation and a theft look the same.
 - A transaction that was only in a replaced block keeps its "confirmed" status (it is almost always mined again soon).
+- Joins assume that addresses spending together have one owner. A service that combines different customers' coins in one
+  transaction would join them wrongly.
+- A post-quantum (Bonsai) input that joins a wallet counts, but its other unspent coins are not pulled: the chain shows
+  its output commitment, not an address the light-wallet servers can be asked about. Its later coins are seen as they
+  arrive.
+- At most 64 earlier transactions are read to find the senders of one transaction's other inputs, and at most 5,000
+  coins are pulled per join; anything over that is counted in the watcher's health, and the wallet's balance reads low.
 
 ## Checked against real data
 
@@ -51,7 +62,9 @@ is read too.
   itself (first move, drain), a nine-year-dormant address moving its coins (first move, running total, first move,
   drain), a 47,501 ZEC deshield onto new transparent addresses (7 deshield alerts, including two 1,000 ZEC pieces) and a
   multisig (t3) address moving in fixed-size steps (first move, drain). The case data are third-party API snapshots
-  that are not redistributed here.
+  that are not redistributed here. With other senders joining (30 Dec 2026), the same five alert on the same
+  transactions; two amounts grew by exactly the co-spenders' coins: 7,750 to 13,249.99968 ZEC (one other address) and
+  65,309.32 to 65,535.98 ZEC (five other t3 addresses), checked against the raw transactions.
 - **First day live (28–29 Dec 2026, about 3,000 blocks):** six quiet holders moving whole balances (5,759 to 21,171 ZEC)
   to new addresses, each with its drain. Four alerts were routine busy-wallet traffic.
 - **Busy wallets:** 30 days of the 12 watched addresses with a usual daily outflow (28 Dec baselines; the other 288 are
@@ -95,6 +108,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (136 tests: engine rules and published negative cases, watcher, reorgs, checkpoints,
-feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
+`npm run test:watch` from the root (160 tests: engine rules and published negative cases, joined senders, watcher,
+reorgs, checkpoints, feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.

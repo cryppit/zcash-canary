@@ -42,7 +42,8 @@ test('the same mempool transaction from both servers gives one alert, and fresh 
   await w.onMempool('b', h, 101);
   assert.deepEqual(alerts.map((a) => [a.rule, a.status]), [['first_move', 'mempool']]);
   assert.deepEqual(calls.history, ['tTHIEF']); // the change output to tEX needs no lookup
-  assert.deepEqual(w.health().counts, { mempoolTxs: 1, blockTxs: 0, watchedSpends: 1, deposits: 0, freshLookups: 1 });
+  assert.deepEqual(w.health().counts, { mempoolTxs: 1, blockTxs: 0, watchedSpends: 1, deposits: 0, freshLookups: 1,
+    joined: 0, prevoutLookups: 0, prevoutErrors: 0, prevoutSkipped: 0, pulls: 0, pullErrors: 0, pullsCut: 0 }); // no other inputs: nothing read
 });
 
 test('a block confirms only when two servers agree on its hash', async () => {
