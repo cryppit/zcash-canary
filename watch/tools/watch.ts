@@ -25,6 +25,7 @@ const hours = Number(args[0] ?? 72);
 const hosts = args.length > 1 ? args.slice(1) : DEFAULT_HOSTS;
 const lookupHosts = [...hosts, ...FALLBACK_HOSTS.filter((h) => !hosts.includes(h))];
 const dataDir = new URL('../data/', import.meta.url);
+fs.mkdirSync(dataDir, { recursive: true }); // git-ignored, so a fresh checkout has none
 // Alerts and dry-run pushes are appended synchronously: the checkpoint records an alert as seen, so a line still in a
 // write buffer at exit would be lost for good.
 const alertsFile = new URL('alerts.jsonl', dataDir);
