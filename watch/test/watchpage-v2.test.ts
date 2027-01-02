@@ -10,7 +10,9 @@ const gaugeOf = (s: any): any => gauge(s);
 
 const A = 't1MYTMeWnm791LjZBAF9hxRLuT8VUssgWbH', B = 't1dKua18UuVndoHsQYQK9RMPfR6LhN1sJ9n', C = 't1UizKq3sj6cvLZP6DctMj6dxtFqvGNdd7f';
 const TX = (n: number) => n.toString(16).padStart(64, '0');
-const item = (id: string, at: string, c: Record<string, unknown>): any => ({ id, date_published: at, _canary: { status: 'confirmed', sources: [], txids: [TX(1)], ...c } });
+// Each row gets its own transaction unless a test says otherwise: rows that share one are the same coins and join.
+const ownTx = (id: string) => Buffer.from(id).toString('hex').padStart(64, '0');
+const item = (id: string, at: string, c: Record<string, unknown>): any => ({ id, date_published: at, _canary: { status: 'confirmed', sources: [], txids: [ownTx(id)], ...c } });
 
 // Shapes taken from the live shadow feed of 1–2 Jan 2027 (addresses and amounts as published).
 const feed = [
@@ -49,9 +51,9 @@ test('a malformed amount or date in one row never throws and never wins "largest
   const bad = [item('x', 'not a date', { rule: 'first_move', amountZat: '12.5', sources: [A] }), ...feed];
   const s = stories(bad);
   assert.equal(s.length, 4);
-  assert.equal(s.find((x: any) => x.key === 'x').amountZat, '0');
+  assert.equal(s.find((x: any) => x.key === 'x').amountZat, null); // shown as "?", never as 0.00
   assert.equal(summary(s, []).largest.key, 'inc-A');
-  assert.equal(stories([{ id: 'y' } as any, null as any]).length, 1); // no _canary: still one story, unknown rule counts as big
+  assert.equal(stories([{ id: 'y' } as any, null as any]).length, 0); // no _canary: not a big move
 });
 
 test('the gauge prefers a whale drain\'s share of balance, else the 30-day peak, and rounds down to 0.1%', () => {
@@ -134,4 +136,21 @@ test('a label that would sit on another bubble moves to that bubble instead', ()
   const by = (k: string) => t.bubbles.find((x: any) => x.key === k);
   assert.equal(by('a').label, undefined);
   assert.equal(by('b').label, '9,000.00');
+});
+
+test('a whale drain on the same transaction as a first move and drain is the same coins: one story, not two', () => {
+  const tx = TX(9);
+  const rows = [
+    item('wd', '2027-01-02T07:13:00Z', { rule: 'whale_drain', amountZat: '1373226641920', sources: [A], shareBp: 9_999, txids: [tx] }),
+    item('f1', '2027-01-02T07:13:00Z', { rule: 'first_move', amountZat: '1373226641920', sources: [A], incident: 'inc-W', txids: [tx] }),
+    item('d1', '2027-01-02T07:13:00Z', { rule: 'drain', amountZat: '1373226641920', sources: [A], incident: 'inc-W', txids: [tx] }),
+    item('other', '2027-01-02T08:00:00Z', { rule: 'deshield', amountZat: '100000000000', txids: [TX(10)] }),
+  ];
+  const s = stories(rows);
+  assert.equal(s.length, 2);
+  const w = s.find((x: any) => x.steps.length === 3);
+  assert.deepEqual(w.steps.map((x: any) => x._canary.rule), ['first_move', 'drain', 'whale_drain']);
+  assert.equal(w.top, 'whale_drain');
+  assert.deepEqual(w.txids, [tx]);
+  assert.equal(summary(s, []).moves, 2);
 });

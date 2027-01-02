@@ -20,7 +20,7 @@ const STEP_LINE = {
   whale_drain: (c) => `moved ${shareText(c.shareBp) ?? 'nearly all of its balance'}`,
   deshield: () => 'left the shielded pools for new transparent addresses',
 };
-let scrollToFilter = false, feed = null, feedError = null, beat = null, lastHeight = null, seen = null, newCount = 0, last = null;
+let scrollToFilter = false, feedAt = null, feed = null, feedError = null, beat = null, lastHeight = null, seen = null, newCount = 0, last = null;
 
 function link(href, text, klass) {
   if (!href) return el('span', text, klass);
@@ -57,7 +57,8 @@ function tickAgo() { // restates heartbeat.at each second; it never invents prog
 
 // ---------- Timeline ----------
 function renderTimeline(list, warnings, now) {
-  const t = timeline(list, warnings, now);
+  const w = Math.max(320, Math.round($('timeline').clientWidth - 12)); // drawn at the real width, so text stays readable on phones
+  const t = timeline(list, warnings, now, { width: w, height: w < 600 ? 220 : 250 });
   const svg = sv('svg', { viewBox: `0 0 ${t.width} ${t.height}`, role: 'presentation' });
   const text = (attrs, s, klass) => { const n = sv('text', attrs, klass); n.textContent = s; return n; };
   for (const g of t.yGrid) svg.append(sv('line', { x1: t.left, x2: t.right, y1: g.y, y2: g.y }, 'tl-grid'), text({ x: t.left - 8, y: g.y + 4, 'text-anchor': 'end' }, g.label, 'tl-axis'));
@@ -65,7 +66,7 @@ function renderTimeline(list, warnings, now) {
   svg.append(sv('line', { x1: t.left, x2: t.right, y1: t.baseY, y2: t.baseY }, 'tl-base'));
   for (const sx of t.signals) svg.append(sv('rect', { x: sx - 1, y: t.baseY - 7, width: 2, height: 7, rx: 1 }, 'tl-w'));
   svg.append(sv('line', { x1: t.nowX, x2: t.nowX, y1: t.top - 10, y2: t.baseY }, 'tl-now'));
-  svg.append(text({ x: t.nowX - 6, y: t.top - 8, 'text-anchor': 'end' }, beat && !staleness(beat, now).down ? `now · block ${num(beat.safeHeight)}` : 'now', 'tl-now-label'));
+  svg.append(text({ x: t.nowX - 6, y: t.top - 8, 'text-anchor': 'end' }, beat && !staleness(beat, now).stale ? `now · block ${num(beat.safeHeight)}` : 'now', 'tl-now-label'));
   for (const b of t.bubbles) {
     const g = sv('g', { tabindex: 0, role: 'button', 'aria-label': `${zecText(b.story.amountZat)} ZEC, ${ruleOf(b.rule).label}, ${hhmm(b.story.start)} UTC` }, 'tl-b');
     g.append(sv('circle', { cx: b.cx, cy: b.cy, r: b.r + 7 }, `halo f-${cls(b.rule)}`), sv('circle', { cx: b.cx, cy: b.cy, r: b.r }, `core f-${cls(b.rule)}`));
@@ -88,7 +89,7 @@ function tip(e, s) {
     el('div', `${s.steps.map((x) => ruleOf(x._canary?.rule).label).join(' → ')} · ${hhmm(s.start)} UTC`, 'muted'));
   const r = e.currentTarget?.getBoundingClientRect?.();
   const px = e.clientX || r?.right || 0, py = e.clientY || r?.top || 0;
-  t.style.left = `${Math.max(8, Math.min(px + 14, innerWidth - 290))}px`; t.style.top = `${py + 14}px`;
+  t.style.left = `${Math.max(8, Math.min(px + 14, innerWidth - 290))}px`; t.style.top = `${Math.max(8, Math.min(py + 14, innerHeight - t.offsetHeight - 8))}px`;
 }
 function hideTip() { $('tip').hidden = true; }
 function jump(key) {
@@ -103,7 +104,7 @@ function renderStats(list, warnings) {
   const tile = (v, unit, l) => { const d = el('div', null, 'stat'), vv = el('div', v, 'v'); if (unit) vv.append(el('small', unit)); d.append(vv, el('div', l, 'l')); return d; };
   $('stats').replaceChildren(
     tile(num(s.moves), null, s.moves === 1 ? 'big move' : 'big moves'),
-    tile(s.largest ? zecText(s.largest.amountZat) : '–', s.largest ? 'ZEC' : null, 'largest single move'),
+    tile(s.largest ? zecText(s.largest.amountZat) : '–', s.largest ? 'ZEC' : null, 'largest incident'),
     tile(num(s.wallets), null, `wallet${s.wallets === 1 ? '' : 's'} with a big move`),
     tile(num(s.signals), null, 'small signals (folded below)'));
 }
@@ -126,7 +127,7 @@ function story(s, now) {
     const copy = el('button', 'copy', 'copy'); copy.type = 'button'; copy.setAttribute('aria-label', `Copy address ${s.sources[0]}`);
     copy.addEventListener('click', () => navigator.clipboard?.writeText(s.sources[0]).then(() => { copy.textContent = 'copied'; setTimeout(() => { copy.textContent = 'copy'; }, 1400); }, () => {}));
     a.append(copy); route.append(a);
-    if (s.sources.length > 1) route.append(el('span', `+${s.sources.length - 1} more, one wallet`, 'muted small'));
+    if (s.sources.length > 1) route.append(el('span', `+${s.sources.length - 1} more that spent together`, 'muted small'));
     route.append(el('span', '→', 'arrow'), el('span', DEST_TEXT[s.first?.destination] ?? 'out', 'dest'));
   } else route.append(el('span', lastStep.title ?? '', 'dest'));
   left.append(route); main.append(left);
@@ -134,7 +135,7 @@ function story(s, now) {
   if (g) {
     const box = el('div', null, 'gauge'), bar = el('div', null, 'bar'), fill = el('i');
     bar.append(fill); box.append(el('div', g.text, 'g-v'), el('div', g.label, 'g-l'), bar);
-    requestAnimationFrame(() => { fill.style.width = `${g.fraction * 100}%`; });
+    fill.style.width = `${g.fraction * 100}%`;
     main.append(box);
   }
   li.append(main);
@@ -167,7 +168,11 @@ function story(s, now) {
   const rc = String(c0.receipt ?? ''); if (rc) { const r = el('span', `receipt ${rc.slice(0, 10)}…`, 'mono'); r.title = rc; foot.append(r); }
   if (s.sources.length) {
     const f = el('button', 'Follow this wallet', 'follow'); f.type = 'button';
-    f.addEventListener('click', () => { const { addresses } = parseFragment(location.hash); scrollToFilter = true; location.hash = fragmentFor([...new Set([...addresses, ...s.sources])]).slice(1); });
+    f.addEventListener('click', () => {
+      const { addresses } = parseFragment(location.hash), next = fragmentFor([...new Set([...addresses, ...s.sources])]);
+      if (next === fragmentFor(addresses) && addresses.length) { $('list-title').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; } // already followed: no hashchange will come
+      scrollToFilter = true; location.hash = next.slice(1);
+    });
     foot.append(f);
   }
   li.append(foot);
@@ -187,7 +192,7 @@ const safely = (f, i, now) => { try { return f(i, now); } catch { return el('li'
 function render() {
   const now = Date.now();
   const { addresses, rejected, overLimit } = parseFragment(location.hash);
-  if (document.activeElement !== $('addrs') || !addresses.length) $('addrs').value = addresses.join('\n');
+  if (document.activeElement !== $('addrs')) $('addrs').value = addresses.join('\n'); // never wipe what someone is typing
   const problems = [...rejected.map((r) => `not a t1/t3 address: ${r.slice(0, 40)}`), ...(overLimit ? [`${overLimit} more than the 300-address limit were left out`] : [])];
   $('problems').hidden = !problems.length; $('problems').textContent = problems.join(' · ');
   $('bookmark').textContent = addresses.length ? `Bookmark this page to keep the list (${addresses.length} address${addresses.length === 1 ? '' : 'es'}).` : '';
@@ -195,19 +200,26 @@ function render() {
   if (!feed) { $('state').textContent = feedError ? `The feed could not be loaded (${feedError}). The page tries again every minute.` : 'Loading the feed…'; return; }
 
   const pool = addresses.length ? matching(feed.items, addresses) : feed.items;
-  const list = stories(pool), warnings = pool.filter((i) => i && !ruleOf(i._canary?.rule).big);
-  const fresh = seen ? new Set(list.filter((s) => !seen.has(s.key)).map((s) => s.key)) : new Set();
+  const list = stories(pool), warnings = pool.filter((i) => i && typeof i === 'object' && i._canary && !ruleOf(i._canary.rule).big);
+  // "New" means a big alert this page has not seen in any earlier copy of the feed, whatever the filter showed then;
+  // a new step (a drain on an open incident) counts too.
+  const bigIds = feed.items.filter((i) => i && typeof i === 'object' && i._canary && ruleOf(i._canary.rule).big).map((i) => String(i.id));
+  const fresh = seen ? new Set(list.filter((s) => s.steps.some((x) => !seen.has(String(x.id)))).map((s) => s.key)) : new Set();
   if (fresh.size && document.hidden) { newCount += fresh.size; document.title = `(${newCount}) Zcash Canary Watch`; }
-  seen = new Set([...(seen ?? []), ...list.map((s) => s.key)]);
+  seen = new Set([...(seen ?? []), ...bigIds]);
   last = { list, warnings };
 
   renderTimeline(list, warnings, now);
   renderStats(list, warnings);
   $('list-title').textContent = addresses.length ? `Your wallets (${list.length})` : 'Incidents';
-  $('state').textContent = list.length ? '' : addresses.length ? 'No big moves from these addresses in the feed yet.' : 'No big moves in the feed yet. Quiet is normal.';
+  const notes = [];
+  if (feedError) notes.push(`The feed could not be refreshed (${feedError}). Showing the copy loaded at ${hhmm(feedAt)} UTC; the page tries again every minute.`);
+  if (!list.length) notes.push(addresses.length ? 'No big moves from these addresses in the feed yet.' : 'No big moves in the feed yet. Quiet is normal.');
+  if (list.length > MAX_SHOWN) notes.push(`Showing the newest ${MAX_SHOWN} of ${list.length}; the full list is in the JSON feed.`);
+  $('state').textContent = notes.join(' ');
   $('items').replaceChildren(...list.slice(0, MAX_SHOWN).map((s) => { const n = safely(story, s, now); if (fresh.has(s.key)) n.classList.add('fresh'); return n; }));
   $('warn-box').hidden = !warnings.length;
-  $('warn-title').textContent = `Small signals (${warnings.length})`;
+  $('warn-title').textContent = warnings.length > MAX_SHOWN ? `Small signals (${warnings.length}, newest ${MAX_SHOWN} shown)` : `Small signals (${warnings.length})`;
   $('warnings').replaceChildren(...warnings.slice(0, MAX_SHOWN).map((i) => safely(mini, i, now)));
   if (scrollToFilter) { scrollToFilter = false; $('list-title').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
@@ -221,14 +233,15 @@ $('clear').addEventListener('click', () => { $('addrs').value = ''; location.has
 $('show-all').addEventListener('click', (e) => { e.preventDefault(); location.hash = ''; });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { newCount = 0; document.title = 'Zcash Canary Watch'; } });
 
-const getJson = (url) => fetch(url, { cache: 'no-store' }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
-function loadFeed() { getJson('all.json').then((f) => { if (!Array.isArray(f?.items)) throw new Error('no item list'); feed = f; feedError = null; }).catch((e) => { feedError = e.message; }).finally(render); }
+const getJson = (url) => fetch(url, { cache: 'no-store', ...(AbortSignal.timeout ? { signal: AbortSignal.timeout(20_000) } : {}) }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
+function loadFeed() { getJson('all.json').then((f) => { if (!Array.isArray(f?.items)) throw new Error('no item list'); feed = f; feedAt = Date.now(); feedError = null; }).catch((e) => { feedError = e.name === 'TimeoutError' ? 'no answer in 20 s' : e.message; }).finally(render); }
 function loadBeat() {
   getJson('heartbeat.json').then((h) => { beat = h; }).catch(() => { beat = null; })
     .finally(() => { renderBeat(); if (last) renderTimeline(last.list, last.warnings, Date.now()); });
 }
 addEventListener('hashchange', render);
-addEventListener('resize', hideTip);
+let resizeTimer = 0;
+addEventListener('resize', () => { hideTip(); clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (last) renderTimeline(last.list, last.warnings, Date.now()); }, 150); });
 addEventListener('scroll', hideTip, { passive: true });
 renderRules(); render(); loadFeed(); loadBeat();
 setInterval(loadFeed, 60_000); setInterval(loadBeat, 25_000); setInterval(tickAgo, 1000);

@@ -33,8 +33,8 @@
         <h1>Big ZEC moves, <span class="hl">the block they happen.</span></h1>
         <p class="lede">The largest transparent Zcash wallets, watched block by block through independent servers. Keyless, read-only, and it names no owners.</p>
       </div>
-      <div class="live-card" id="live-card" aria-live="polite">
-        <div class="live-row"><span class="k">Last block checked</span><span id="live-state" class="state">…</span></div>
+      <div class="live-card" id="live-card">
+        <div class="live-row"><span class="k">Last block checked</span><span id="live-state" class="state" aria-live="polite">…</span></div>
         <div id="block" class="block-num">–</div>
         <div id="block-ago" class="block-ago">waiting for the watcher</div>
         <div class="servers" id="servers"></div>
@@ -48,7 +48,7 @@
       <h2 id="tl-title">Every big move, on one line</h2>
       <span id="tl-range" class="muted small"></span>
     </div>
-    <div class="timeline" id="timeline" aria-hidden="true"></div>
+    <div class="timeline" id="timeline" role="group" aria-label="Timeline of big moves: each bubble opens its incident below"></div>
     <div class="legend" id="legend" aria-hidden="true"></div>
     <div class="stats" id="stats"></div>
   </section>

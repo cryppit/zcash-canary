@@ -152,6 +152,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (229 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
+`npm run test:watch` from the root (232 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
 reorgs, checkpoints, feeds, page helpers (incidents, timeline, tiles, server rows), baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.

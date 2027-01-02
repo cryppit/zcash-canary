@@ -4,7 +4,10 @@ const T_ADDR = /^t[13][1-9A-HJ-NP-Za-km-z]{33}$/;
 export const MAX_ADDRESSES = 300;
 
 export function parseFragment(hash) {
-  const parts = decodeURIComponent(String(hash || '').replace(/^#/, '')).split(',').map((s) => s.trim()).filter(Boolean);
+  const raw = String(hash || '').replace(/^#/, '');
+  let text;
+  try { text = decodeURIComponent(raw); } catch { return { addresses: [], rejected: [raw.slice(0, 60)], overLimit: 0 }; } // a stray % must not stop the page
+  const parts = text.split(',').map((s) => s.trim()).filter(Boolean);
   const addresses = [], rejected = [];
   let overLimit = 0;
   for (const p of parts) {
@@ -18,7 +21,7 @@ export function parseFragment(hash) {
 
 export function matching(items, addresses) {
   const set = new Set(addresses);
-  return items.filter((i) => (i._canary?.sources ?? []).some((s) => set.has(s)));
+  return items.filter((i) => i && typeof i === 'object' && (i._canary?.sources ?? []).some((s) => set.has(s)));
 }
 
 export function fragmentFor(addresses) { return '#' + addresses.join(','); }
@@ -109,27 +112,35 @@ export function dayLabel(ms) { return Number.isFinite(ms) ? new Date(ms).toLocal
 /** Big alerts grouped into stories: one per incident (first move, running totals, drain), one per other big alert.
  *  Newest activity first. Warnings are not stories. A bad row never throws: its amount counts as 0. */
 export function stories(items) {
-  const by = new Map();
-  (Array.isArray(items) ? items : []).forEach((i, n) => {
-    if (!i || typeof i !== 'object') return;
-    const c = i._canary ?? {};
-    if (!ruleOf(c.rule).big) return;
-    const key = String(c.incident || i.id || `row-${n}`);
-    if (!by.has(key)) by.set(key, { key, steps: [] });
-    by.get(key).steps.push(i);
+  // Rows join when they share an incident id or a transaction: a whale drain carries no incident id but moves the same
+  // coins as the first move and drain on its transaction, so it belongs on the same card.
+  const rows = (Array.isArray(items) ? items : []).filter((i) => i && typeof i === 'object' && i._canary && typeof i._canary === 'object' && ruleOf(i._canary.rule).big);
+  const parent = rows.map((_, n) => n);
+  const find = (n) => { while (parent[n] !== n) n = parent[n] = parent[parent[n]]; return n; };
+  const join = (a, b) => { const [x, y] = [find(a), find(b)]; if (x !== y) parent[Math.max(x, y)] = Math.min(x, y); };
+  const seenKey = new Map();
+  rows.forEach((i, n) => {
+    const c = i._canary;
+    for (const k of [c.incident ? `i:${c.incident}` : null, ...(Array.isArray(c.txids) ? c.txids.map((t) => `t:${t}`) : [])]) {
+      if (!k) continue;
+      if (seenKey.has(k)) join(n, seenKey.get(k)); else seenKey.set(k, n);
+    }
   });
+  const by = new Map();
+  rows.forEach((i, n) => { const r = find(n); if (!by.has(r)) by.set(r, { steps: [] }); by.get(r).steps.push(i); });
+  for (const [r, g] of by) { const inc = g.steps.map((x) => x._canary.incident).find(Boolean); g.key = String(inc || g.steps[0].id || `row-${r}`); }
   const rank = (t) => (Number.isFinite(t) ? t : -Infinity);
   const out = [...by.values()].map((s) => {
     s.steps.sort((a, b) => rank(timeOf(a)) - rank(timeOf(b)) || (STEP_ORDER[a._canary?.rule] ?? 9) - (STEP_ORDER[b._canary?.rule] ?? 9));
     const cs = s.steps.map((x) => x._canary ?? {}), rules = cs.map((c) => c.rule);
     const times = s.steps.map(timeOf).filter(Number.isFinite);
-    const amounts = cs.map((c) => safeZat(c.rule === 'escalation' && c.cumulativeZat ? c.cumulativeZat : c.amountZat));
+    const amounts = cs.map((c) => (c.rule === 'escalation' && c.cumulativeZat ? c.cumulativeZat : c.amountZat)).filter((z) => typeof z === 'string' && /^\d+$/.test(z));
     const peaks = cs.map((c) => c.fractionOfPeak).filter((f) => typeof f === 'number' && Number.isFinite(f) && f > 0);
     return {
       key: s.key, steps: s.steps, first: cs[0],
       top: SEVERITY.filter((r) => rules.includes(r)).pop() ?? rules[0], // a deshield is never part of an incident
       start: times.length ? Math.min(...times) : Number.NaN, end: times.length ? Math.max(...times) : Number.NaN,
-      amountZat: amounts.reduce((m, z) => (BigInt(z) > BigInt(m) ? z : m), '0'),
+      amountZat: amounts.length ? amounts.reduce((m, z) => (BigInt(z) > BigInt(m) ? z : m)) : null, // null shows as "?"
       sources: [...new Set(cs.flatMap((c) => (Array.isArray(c.sources) ? c.sources : [])))],
       txids: [...new Set(cs.flatMap((c) => (Array.isArray(c.txids) ? c.txids : [])))],
       peak: peaks.length ? Math.max(...peaks) : 0,

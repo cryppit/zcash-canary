@@ -101,3 +101,14 @@ test('the whale drain has its own rule line and a share-of-balance text', async 
   assert.equal(shareText(undefined), null);
   assert.equal(shareText(-1), null);
 });
+
+test('a malformed % in the fragment is reported, never thrown (the page must still load)', () => {
+  const r = parseFragment(`#${A},100%`);
+  assert.deepEqual(r.addresses, []);
+  assert.equal(r.rejected.length, 1);
+  assert.doesNotThrow(() => parseFragment('#%E0%A4%A'));
+});
+
+test('matching skips rows that are not objects', () => {
+  assert.deepEqual(matching([null, undefined, 5, { id: '1', _canary: { sources: [A] } }] as any, [A]).map((i: any) => i.id), ['1']);
+});
