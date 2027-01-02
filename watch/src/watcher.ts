@@ -7,6 +7,9 @@
 // read from the previous transaction, the alert goes out, then one GetAddressUtxos call pulls its other unspent coins.
 // The server answers at its own tip, which can be ahead of the block being read, so a coin it already shows as spent is
 // caught by reading the inputs of every transaction up to the highest height any server has reported.
+// Whale drains (src/whale.ts): rules 1-4 are checked before the engine moves the balance, and only for a candidate is
+// the address's history read, one read at a time and capped, on its own queue: that alert goes out after the read,
+// never holding up the current rules' alerts or the next block.
 import { createHash } from 'node:crypto';
 import { apply, credit, dropped, forget, isWatched, type Alert, type State, type Tx, type Watch } from './engine.ts';
 
@@ -19,16 +22,28 @@ export const PULL_MAX = 5_000;
 export const PULL_TRIES = 8;
 const PULL_BACKOFF_MAX = 64;
 const CREDITED_MAX = 50_000; // coins counted ahead of their own transaction; forgetting one only risks counting it twice
+/** A whale candidate's history is read only up to this many transactions and this long; past either cap the alert goes
+ * out marked "unchecked". The largest history the offline replay read (654 reads: 5 cases and the 300 addresses of one
+ * day) had 23,283 transactions. The backtest's hot wallet had 13,510 before its 2026 theft; they took 74 s live (2 Jan
+ * 2027, through zec.rocks' 30 s calls), so 30,000 take about 3 minutes and the count, not the clock, is what normally
+ * stops a read. The ledger keeps coins and sends, not raw transactions, so a long read costs little memory. */
+export const WHALE_HISTORY_MAX_TXS = 30_000;
+export const WHALE_HISTORY_MAX_MS = 240_000;
 import { parseRaw, type Parsed } from './txparse.ts';
+import { Ledger, whaleAlert, whaleCandidate, whaleJudge, type Send, type WhaleCandidate } from './whale.ts';
 import { decode, encode } from './checkpoint.ts';
 
 export interface PulledUtxo { txid: string; index: number; address: string; value: bigint; height: number }
+export interface HistoryTx { height: number; hex: string }
 export interface Chain {
   getTransaction(txid: string): Promise<string>;                  // raw hex
   hasHistoryBefore(address: string, height: number): Promise<boolean>; // any mined transaction touching it below `height`
   /** The unspent coins of these t-addresses at the server's tip (GetAddressUtxos), from a server whose tip is at least
    * `minHeight`, and that tip. The backtest has none: no pulls. */
   getAddressUtxos?(addresses: string[], minHeight: number): Promise<{ tip: number; utxos: PulledUtxo[] }>;
+  /** Every mined transaction touching the t-address with height in [from, to], in height order (GetTaddressTxids), as
+   * a stream the watcher stops early at its caps (return() must close it at once). None: no whale tier (the backtest). */
+  addressHistory?(address: string, from: number, to: number): AsyncIterable<HistoryTx>;
 }
 export interface Utxo { txid: string; index: number; address: string; value: bigint }
 export interface Counts {
@@ -36,6 +51,7 @@ export interface Counts {
   // Joining co-spenders (absent in checkpoints from before 30 Dec 2026).
   joined?: number; prevoutLookups?: number; prevoutErrors?: number; prevoutSkipped?: number; pulls?: number; pullErrors?: number; pullsCut?: number;
   pullsAbandoned?: number;
+  whaleReads?: number; whaleUnchecked?: number; // whale candidates whose history was read, and those past a cap or unreadable
 }
 type Count = keyof Counts;
 /** offHash: times this server reported a block that differs from the one the others confirmed at that height. */
@@ -46,6 +62,8 @@ export interface WatcherOptions {
   engine: State; chain: Chain; utxos: Utxo[]; agree: number; emit(a: Alert): void; parse?: (hex: string) => Parsed;
   /** The last height already handled before this run (the live tip at start); unset: the first confirmed block - 1. */
   startHeight?: number;
+  /** Caps on a whale candidate's history read (defaults WHALE_HISTORY_MAX_TXS and WHALE_HISTORY_MAX_MS). */
+  whale?: { maxTxs?: number; maxMs?: number };
 }
 
 const key = (txid: string, index: number) => `${txid}:${index}`;
@@ -71,6 +89,8 @@ export class Watcher {
   private rescueUntil = 0; // unknown inputs are read up to this height (and while a pull is pending)
   private cur?: { height: number; handled: Set<string> }; // the block being read and its transactions done so far
   private queue: Promise<unknown> = Promise.resolve();
+  private whalePending = new Map<string, WhaleCandidate>(); // candidates whose history read has not finished (checkpointed)
+  private whaleQueue: Promise<unknown> = Promise.resolve();
   private h: Health = { confirmedHeight: 0, safeHeight: 0, disagreements: 0, reorgs: 0, counts: { mempoolTxs: 0, blockTxs: 0, watchedSpends: 0, deposits: 0, freshLookups: 0,
     joined: 0, prevoutLookups: 0, prevoutErrors: 0, prevoutSkipped: 0, pulls: 0, pullErrors: 0, pullsCut: 0, pullsAbandoned: 0 }, hosts: {} };
   private bump(k: Count, n = 1) { this.h.counts[k] = (this.h.counts[k] ?? 0) + n; }
@@ -90,7 +110,7 @@ export class Watcher {
         engine: { clusters: e.clusters, seen: e.seen, alias: e.alias, joined: e.joined }, index: this.index,
         pending: this.pending, rescueUntil: this.rescueUntil, spentIn: this.spentIn, credited: this.credited,
         spentBy: new Map([...this.spentBy].filter(([txid]) => this.mempool.has(txid))), built: this.built, mempool: new Map(mempool),
-        freshCache: this.freshCache, blocks: this.blocks, health: this.h });
+        freshCache: this.freshCache, blocks: this.blocks, health: this.h, whale: this.whalePending });
     });
   }
 
@@ -101,7 +121,7 @@ export class Watcher {
       v: number; configHash: string; watchHash: string; safe: number | null; engine: Pick<State, 'clusters' | 'seen'> & Partial<Pick<State, 'alias' | 'joined'>>;
       pending?: Watcher['pending']; rescueUntil?: number; spentIn?: Watcher['spentIn']; credited?: Watcher['credited'];
       index: Watcher['index']; spentBy: Watcher['spentBy']; built: Watcher['built']; mempool: Watcher['mempool'];
-      freshCache: Watcher['freshCache']; blocks: Watcher['blocks']; health: Health;
+      freshCache: Watcher['freshCache']; blocks: Watcher['blocks']; health: Health; whale?: Watcher['whalePending'];
     };
     if (s.v !== 1) throw new CheckpointMismatch(`checkpoint version ${s.v}`);
     if (s.configHash !== o.engine.configHash) throw new CheckpointMismatch('the rule settings changed since the checkpoint');
@@ -110,7 +130,9 @@ export class Watcher {
     const w = new Watcher({ ...o, utxos: [], startHeight: undefined });
     Object.assign(w, { index: s.index, spentBy: s.spentBy, built: s.built, mempool: s.mempool, freshCache: s.freshCache,
       blocks: s.blocks, safe: s.safe, h: s.health, pending: s.pending ?? new Map(), rescueUntil: s.rescueUntil ?? 0,
-      spentIn: s.spentIn ?? new Map(), spentAll: new Set([...(s.spentIn ?? new Map<string, string[]>()).values()].flat()), credited: s.credited ?? new Set() });
+      spentIn: s.spentIn ?? new Map(), spentAll: new Set([...(s.spentIn ?? new Map<string, string[]>()).values()].flat()), credited: s.credited ?? new Set(),
+      whalePending: s.whale ?? new Map() });
+    for (const c of [...w.whalePending.values()]) w.whaleRead(c); // reads cut off by the stop are made again
     return w;
   }
   health(): Health { return structuredClone(this.h); }
@@ -206,6 +228,54 @@ export class Watcher {
    * transaction while a joined address's coins may be missing from the index (see the header). */
   private rescuing(height: number): boolean {
     return !!this.o.chain.getAddressUtxos && (this.pending.size > 0 || height <= this.rescueUntil);
+  }
+
+  /** Resolves once every whale history read queued so far has finished and its alert, if any, has gone out. */
+  async whaleSettled(): Promise<void> {
+    for (;;) { const q = this.whaleQueue; await q; if (q === this.whaleQueue) return; }
+  }
+
+  /** Queues the history read for a whale candidate; its alert is emitted when the read ends (see src/whale.ts). */
+  private whaleRead(c: WhaleCandidate) {
+    this.whalePending.set(c.txid, c);
+    const run = async () => {
+      const sends = await this.whaleHistory(c);
+      this.whalePending.delete(c.txid);
+      this.bump('whaleReads');
+      if (!sends) this.bump('whaleUnchecked');
+      const shape = sends ? whaleJudge(c, sends) : undefined;
+      if (shape === null) return; // read in full: paid before, or the last send was a probe
+      this.o.emit(whaleAlert(this.o.engine, c, shape ? { history: 'checked', shape } : { history: 'unchecked' }));
+    };
+    const p = this.whaleQueue.then(run);
+    this.whaleQueue = p.catch(() => {});
+  }
+
+  /** The candidate address's sends before its transaction's height, from its whole history; null when the history can't
+   * be read in full within the caps (a failure, a stream out of order, more than maxTxs, or past maxMs). */
+  private async whaleHistory(c: WhaleCandidate): Promise<Send[] | null> {
+    const get = this.o.chain.addressHistory;
+    if (!get) return null;
+    const maxTxs = this.o.whale?.maxTxs ?? WHALE_HISTORY_MAX_TXS, maxMs = this.o.whale?.maxMs ?? WHALE_HISTORY_MAX_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), maxMs); });
+    let it: AsyncIterator<HistoryTx> | undefined;
+    try {
+      it = get(c.address, 1, c.height - 1)[Symbol.asyncIterator]();
+      const L = new Ledger(c.address);
+      for (let n = 0; ; n++) {
+        const next = it.next();
+        next.catch(() => {}); // a read that loses the race may still fail later
+        const r = await Promise.race([next, late]);
+        if (r === 'late') return null;
+        if (r.done) { it = undefined; return L.sends; }
+        if (n >= maxTxs) return null;
+        L.add(r.value.height, this.parse(r.value.hex));
+      }
+    } catch { return null; } finally {
+      clearTimeout(timer);
+      if (it?.return) void Promise.resolve(it.return()).catch(() => {}); // stop the stream without waiting for it
+    }
   }
 
   /** One GetAddressUtxos call for newly joined t-addresses, after the alert, answered by a server whose tip is at least the
@@ -314,6 +384,11 @@ export class Watcher {
     if (p.shieldedIn > 0n) outputs.push({ address: null, pool: 'ironwood', value: p.shieldedIn, fresh: false }); // since NU8 new shielding goes to Ironwood (ZIP 219)
     const tx: Tx = { txid: p.txid, height, seen, inputs, outputs, shieldedOut: p.shieldedOut };
     this.built.set(p.txid, tx);
+    // Whale rules 1-4 on the balance just before: the address's coins in the index (this transaction's still in it) plus
+    // its inputs read from previous transactions. Not the engine's wallet balance: that one sums every address of a
+    // joined wallet and leaves sends under 5 ZEC out, and 99.9% of 1,000 ZEC leaves only 1 ZEC of slack.
+    const whale = this.o.chain.addressHistory ? whaleCandidate(e, tx, { inputsRead: spends.length === p.inputs.length, pqInputs: p.inputs.some((i) => i.pq),
+      balanceOf: (a) => { let t = 0n; for (const c of this.index.values()) if (c.address === a) t += c.value; for (const r of extra) if (r.v.address === a) t += r.v.value; return t; } }) : null;
 
     this.spentBy.set(p.txid, spends.map((r) => [r.k, r.v])); // a drop puts them all back in the index
     const ins = p.inputs.map((i) => key(i.prevTxid, i.prevIndex)); // read or not: a pull must never bring them back
@@ -321,6 +396,7 @@ export class Watcher {
     for (const r of resolved) this.index.delete(r.k);
     for (const r of extra) if (!e.watch.has(r.v.address)) this.remember(r.k); // credited below: counted from now on
     for (const a of apply(e, tx)) this.o.emit(a);
+    if (whale) this.whaleRead(whale);
     for (const o of p.outputs) {
       const k = key(p.txid, o.index);
       if (o.address && isWatched(e, o.address) && !this.spentAll.has(k)) this.index.set(k, { address: o.address, value: o.value });

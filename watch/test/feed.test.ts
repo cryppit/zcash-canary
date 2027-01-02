@@ -68,3 +68,29 @@ test('an escalation carries its running total in the JSON; other alerts carry nu
   assert.equal(items.find((i: any) => i.id === esc.id)._canary.cumulativeZat, '1819772463872');
   assert.equal(items.find((i: any) => i.id === warn.id)._canary.cumulativeZat, null);
 });
+
+const wd: Stored = { id: 'tx9:whale_drain:t1SrcAddressxxxxxxxx1234', rule: 'whale_drain', cluster: 't1SrcAddressxxxxxxxx1234', height: 120, status: 'confirmed',
+  sources: ['t1SrcAddressxxxxxxxx1234'], txids: ['tx9'], amountZat: '1719772463872', destination: 'fresh', shape: 'theft', whaleReason: 'whitehat_split',
+  shareBp: 8_999, history: 'checked', receipt: 'w', observedAt: '2026-09-24T19:10:00.000Z' };
+
+test('a whale drain has its own line: the share of the balance, the band, the history read; facts only', () => {
+  const item = JSON.parse(renderFeeds([wd])['all.json']).items[0];
+  assert.equal(item.title, 'Whale drain: address t1SrcAdd…1234 moved 89.99% of its balance, 17,197.72 ZEC, to a new address');
+  assert.ok(item.content_text.includes('Share of the balance before: 89.99% (in the 89.90 to 90.00% band)'));
+  assert.ok(item.content_text.includes('History: read in full; it had sent before, its last send more than 0.01 ZEC, and never paid this address'));
+  assert.ok(!/theft|hack|stolen/i.test(item.title + item.content_text));
+  assert.deepEqual([item._canary.rule, item._canary.shape, item._canary.whaleReason, item._canary.shareBp, item._canary.history], ['whale_drain', 'theft', 'whitehat_split', 8_999, 'checked']);
+  const bunker = JSON.parse(renderFeeds([{ ...wd, shape: 'bunker', whaleReason: 'max_transfer', shareBp: 10_000, destination: 'shielded' }])['all.json']).items[0];
+  assert.equal(bunker.title, 'Whale drain: address t1SrcAdd…1234 moved 100.00% of its balance, 17,197.72 ZEC, to the shielded pool');
+  assert.ok(bunker.content_text.includes('(99.90% or more)'));
+  assert.ok(bunker.content_text.includes('History: read in full; its first send ever'));
+  const un = JSON.parse(renderFeeds([{ ...wd, shape: undefined, history: 'unchecked' }])['all.json']).items[0];
+  assert.ok(un.content_text.includes('History: not read within the watcher\'s limits, so whether it paid this address before is not checked'));
+  assert.equal(un._canary.shape, null);
+});
+
+test('the other rules\' feed entries are unchanged by the whale fields (no new keys)', () => {
+  const item = JSON.parse(renderFeeds([fm])['all.json']).items[0];
+  assert.deepEqual(Object.keys(item._canary), ['rule', 'status', 'cluster', 'sources', 'txids', 'amountZat', 'height', 'destination', 'fractionOfPeak',
+    'cumulativeZat', 'band', 'incident', 'caughtUp', 'receipt']);
+});

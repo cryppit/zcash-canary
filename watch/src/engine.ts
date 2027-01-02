@@ -42,13 +42,16 @@ export const DEFAULTS: Config = {
   hourBlocks: 144, busyHourFactor: 3, busyDayFactor: 10,
 };
 
-export type Rule = 'first_move' | 'escalation' | 'drain' | 'burst' | 'warning' | 'deshield' | 'status';
+export type Rule = 'first_move' | 'escalation' | 'drain' | 'burst' | 'warning' | 'deshield' | 'status' | 'whale_drain';
 export type Destination = 'probed' | 'shielded' | 'fresh' | 'known';
 export interface Alert {
   id: string; rule: Rule; cluster: string; height: number; status: 'mempool' | 'confirmed' | 'dropped';
   sources: string[]; txids: string[]; amountZat: Zat; cumulativeZat?: Zat; fractionOfPeak?: number;
   destination?: Destination; band?: string; incident?: string; probeTxid?: string; refersTo?: string;
   reason?: 'probe' | 'lookalike'; mimics?: string; receipt: string;
+  // whale_drain only (src/whale.ts): the shape from the address's history, why rule 4 passed, the dominant output's share
+  // of the balance before in basis points (rounded down), and whether the history was read within the cap.
+  shape?: 'theft' | 'bunker'; whaleReason?: 'max_transfer' | 'whitehat_split'; shareBp?: number; history?: 'checked' | 'unchecked';
 }
 
 interface Incident { id: string; opened: number; cumulative: Zat; zatBand: number; pctBand: number; txids: string[]; drained: boolean }
@@ -70,6 +73,8 @@ export interface State {
 
 const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x instanceof Set ? [...x] : x));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+/** The receipt hash every alert carries: sha256 of the same JSON form (bigints as strings, Sets as arrays). */
+export const receiptOf = (v: unknown): string => sha(json(v));
 
 export function initState(config: Config, watches: Watch[], seeds: ClusterSeed[]): State {
   const watch = new Map(watches.map((w) => [w.address, w]));
@@ -86,7 +91,7 @@ const bandIndex = (cum: Zat, c: Config) => c.zatBands.filter((b) => cum >= b).le
 const pctIndex = (cum: Zat, peak: Zat, c: Config) => (peak > 0n ? c.pctBands.filter((p) => cum * 100n >= BigInt(p) * peak).length : 0);
 const zecLabel = (z: Zat) => `${z / ZEC} ZEC`;
 const root = (s: State, unit: string) => { let k = unit; while (s.alias.has(k)) k = s.alias.get(k)!; return k; };
-const unitOf = (s: State, address: string | null) => {
+export const unitOf = (s: State, address: string | null): string | undefined => {
   if (!address) return undefined;
   const u = s.watch.get(address)?.cluster ?? s.joined.get(address);
   return u === undefined ? undefined : root(s, u);

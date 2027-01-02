@@ -6,7 +6,7 @@ import type { Alert } from './engine.ts';
 
 export interface PushItem { alert: Alert; topics: string[]; moreSince: number; breakthrough: boolean }
 export interface PushOptions { maxPerWindow: number; windowBlocks: number }
-const PUSHED: ReadonlySet<Alert['rule']> = new Set(['first_move', 'escalation', 'drain', 'burst', 'deshield']);
+const PUSHED: ReadonlySet<Alert['rule']> = new Set(['first_move', 'escalation', 'drain', 'burst', 'deshield', 'whale_drain']);
 const BREAKTHROUGH: ReadonlySet<Alert['rule']> = new Set(['escalation', 'drain']);
 
 export class PushPolicy {

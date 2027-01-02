@@ -1,7 +1,9 @@
 // The Chain port over public lightwalletd servers, with failover. Shared by the live watcher and the backtest.
-import { call, displayTxid, getLatestHeight, getTransaction } from '../../src/lightwalletd.ts';
+import http2 from 'node:http2';
+import { call, displayTxid, frame, getLatestHeight, getTransaction, GrpcError, parseRawTransaction } from '../../src/lightwalletd.ts';
 import { all, bytes, decode, fieldBytes, fieldVarint, message, num, str } from '../../src/proto.ts';
-import { PULL_MAX, type Chain, type PulledUtxo } from './watcher.ts';
+import { FrameReader } from './frames.ts';
+import { PULL_MAX, WHALE_HISTORY_MAX_MS, type Chain, type HistoryTx, type PulledUtxo } from './watcher.ts';
 
 // Three operators and two server programs (probe of 28 Dec 2026, tools/probe.ts: all five calls identical):
 // zec.rocks (ECC lightwalletd), Cake Wallet (ECC lightwalletd), Zcash Labs' fastz.cash (Ztreamer). ZecBlock's server
@@ -26,6 +28,97 @@ export function parseAddressUtxos(list: Uint8Array): PulledUtxo[] {
     txid: displayTxid(bytes(u, 1)), index: Number(num(u, 2)), address: str(u, 6), value: num(u, 4), height: Number(num(u, 5)) }));
 }
 
+const STREAM_AHEAD = 2_000; // messages a stream may hold unread before it pauses the server
+/** One server-streaming call whose messages come out as they arrive, and which return() closes at once (call() buffers
+ * a whole reply, which a long address history would hold in memory). Its own connection, so closing it touches nothing
+ * else. A reply that ends without grpc-status 0 throws after the messages before it. */
+export function streamCall(host: string, method: string, body: Uint8Array, o: { timeoutMs: number }): AsyncIterableIterator<Uint8Array> {
+  const queue: Uint8Array[] = [];
+  let head = 0, over = false, failure: unknown, status: string | undefined, detail = '';
+  let wake: (() => void) | undefined;
+  const poke = () => { const f = wake; wake = undefined; f?.(); };
+  const c = http2.connect(host.startsWith('http://') ? host : `https://${host}`);
+  const req = c.request({ ':method': 'POST', ':path': `/cash.z.wallet.sdk.rpc.CompactTxStreamer/${method}`, 'content-type': 'application/grpc', te: 'trailers',
+    'user-agent': 'canary-watch (read-only)' });
+  const close = (e?: unknown) => {
+    if (e !== undefined && failure === undefined && !over) failure = e;
+    over = true;
+    if (!req.closed) req.close();
+    if (!c.closed) c.close();
+    poke();
+  };
+  c.on('error', (e) => close(e));
+  const take = (h: http2.IncomingHttpHeaders) => { if (h['grpc-status'] !== undefined) { status = String(h['grpc-status']); detail = decodeURIComponent(String(h['grpc-message'] ?? '')); } };
+  const reader = new FrameReader();
+  req.on('response', take); req.on('trailers', take);
+  req.on('data', (d: Buffer) => {
+    try { queue.push(...reader.push(d)); } catch (e) { close(e); }
+    if (queue.length - head > STREAM_AHEAD) req.pause(); // the reader is behind: let the server wait, not the memory grow
+    poke();
+  });
+  req.on('end', () => close(status === '0' ? undefined : new GrpcError(host, method, status ?? 'missing', detail)));
+  req.on('close', () => close(over ? undefined : new Error(`${host} ${method}: stream closed early`)));
+  req.on('error', (e) => close(e));
+  req.setTimeout(o.timeoutMs, () => close(new Error(`${host} ${method}: no data for ${o.timeoutMs} ms`)));
+  req.end(frame(body));
+  const it: AsyncIterableIterator<Uint8Array> = {
+    async next() {
+      while (head >= queue.length && !over) await new Promise<void>((r) => { wake = r; });
+      if (head < queue.length) {
+        const value = queue[head++];
+        if (head > 1024) { queue.splice(0, head); head = 0; } // delivered messages are let go
+        if (req.isPaused() && queue.length - head <= STREAM_AHEAD / 2) req.resume();
+        return { value, done: false };
+      }
+      if (failure !== undefined) throw failure;
+      return { value: undefined, done: true };
+    },
+    async return() { close(); queue.length = 0; head = 0; return { value: undefined, done: true }; },
+    [Symbol.asyncIterator]() { return it; },
+  };
+  return it;
+}
+
+/** GetTaddressTxids (address 1; range 2: start 1, end 2) as one stream of raw transactions with their heights, read in
+ * as many calls as it takes: zec.rocks ends every call after 30 s ("context deadline exceeded"; measured 2 Jan 2027 at
+ * 3,658 transactions of a 13,500-transaction history), so a call cut after it brought something new is made again from
+ * the last height delivered, on the same server, skipping that block's transactions already given. A call that brings
+ * nothing new moves to the next server; with none left the stream fails, after what it delivered (the caller then
+ * knows the history is not complete). The caller's caps bound how long this goes on. */
+export function taddressHistory(hosts: string[], address: string, from: number, to: number): AsyncIterableIterator<HistoryTx> {
+  const request = (start: number) => message(fieldBytes(1, new TextEncoder().encode(address)),
+    fieldBytes(2, message(fieldBytes(1, fieldVarint(1, start)), fieldBytes(2, fieldVarint(1, to)))));
+  let cur: AsyncIterableIterator<Uint8Array> | undefined, i = 0, stopped = false, progressed = false;
+  let last = 0, atLast = new Set<string>(); // the last height delivered and its transactions (raw hex)
+  let skip = new Set<string>(), resumedAt = -1; // a resumed call repeats the block at its start height
+  const it: AsyncIterableIterator<HistoryTx> = {
+    async next() {
+      for (;;) {
+        if (stopped) return { value: undefined, done: true };
+        if (!cur) {
+          resumedAt = last > 0 ? last : -1; skip = new Set(atLast); progressed = false;
+          cur = streamCall(hosts[i], 'GetTaddressTxids', request(last > 0 ? last : from), { timeoutMs: WHALE_HISTORY_MAX_MS });
+        }
+        try {
+          const r = await cur.next();
+          if (r.done) return { value: undefined, done: true };
+          const t = parseRawTransaction(r.value), height = Number(t.height);
+          if (height === resumedAt && skip.has(t.hex)) continue;
+          if (height !== last) { last = height; atLast = new Set(); }
+          atLast.add(t.hex); progressed = true;
+          return { value: { height, hex: t.hex }, done: false };
+        } catch (e) {
+          void cur.return?.(); cur = undefined;
+          if (!progressed && ++i >= hosts.length) throw e;
+        }
+      }
+    },
+    async return() { stopped = true; await cur?.return?.(); return { value: undefined, done: true }; },
+    [Symbol.asyncIterator]() { return it; },
+  };
+  return it;
+}
+
 export function lightChain(hosts: string[] = DEFAULT_HOSTS): Chain {
   return {
     getTransaction: (txid) => anyHost(hosts, async (h) => (await getTransaction(h, txid)).hex),
@@ -45,5 +138,7 @@ export function lightChain(hosts: string[] = DEFAULT_HOSTS): Chain {
       const r = await call(h, 'GetAddressUtxos', addressUtxosRequest(addresses, PULL_MAX), { timeoutMs: 30_000 });
       return { tip, utxos: parseAddressUtxos(r.msgs[0] ?? new Uint8Array()) };
     }),
+    // A whale candidate's whole history; the watcher caps it (count and time) and stops the stream.
+    addressHistory: (address, from, to) => taddressHistory(hosts, address, from, to),
   };
 }

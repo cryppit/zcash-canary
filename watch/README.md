@@ -35,6 +35,32 @@ post-quantum (Bonsai) inputs alike.
 address that sends on most days is judged by the hour, because half of its days are above its usual day and it pays new
 addresses all the time. Blocks are 25 seconds since NU7.
 
+### Whale drain
+
+A second, quiet alert next to the rules above, which it does not change: zeckzodel's single-transaction filter from
+forum t/60424 (posts 25 to 31). It fires when one transaction
+
+1. spends coins of one watched address only (no other address, no post-quantum input, no shielded value going in),
+2. from an address that held 1,000 ZEC or more just before,
+3. has at most two outputs (the value going into the shielded pool counts as one),
+4. sends at least 99.9% of that balance in its largest output, or 89.9% up to 90%,
+5. to somewhere other than the address itself that the address never paid before,
+6. and the address either never sent before (shape `bunker`) or its last earlier send moved more than 0.01 ZEC (shape
+   `theft`). A last send of 0.01 ZEC or less looks like an owner's test, and nothing is raised.
+
+Shares are whole basis points, rounded down. The 89.9 to 90% band (reason `whitehat_split`; otherwise `max_transfer`)
+is there because a thief can leave a tenth behind: the publicly reported hot-wallet theft in the backtest moved 89.9995%
+of the address's balance, which 99.9% alone misses (zeckzodel, posts 29 and 31). Exchange addresses are not skipped:
+the watcher stays addresses-only.
+
+Rules 1 to 4 use what the watcher already has: the address's coins just before the transaction. Only when they pass (1
+of 1,129 watched spends on a replayed day) does it read the address's whole history from the same light-wallet servers
+(GetTaddressTxids) for rules 5 and 6, one read at a time, capped at 30,000 transactions and 4 minutes (the backtest's
+hot wallet: 13,510 transactions in 74 s). If the history can't be read within that, the alert still goes out, marked
+`unchecked` and with no shape. The read never delays the other alerts; this one follows them. Replayed on the
+backtest's data (not redistributed): 6 alerts on the five cases, the hot-wallet theft among them, and 1 on a day of
+1,517 transactions touching the watch list: 16,114 ZEC going into the shielded pool from an address that had never sent.
+
 A block counts only when two servers report the same block at that height. A mempool sighting alerts at once and is
 followed by "confirmed" or "dropped (never mined)". If a block both servers agreed on is later replaced, the replacement
 is read too.
@@ -111,6 +137,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (168 tests: engine rules and published negative cases, joined senders, watcher,
+`npm run test:watch` from the root (206 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
 reorgs, checkpoints, feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.

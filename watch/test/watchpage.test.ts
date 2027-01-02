@@ -90,3 +90,14 @@ test('staleness says plainly when there is no heartbeat at all', () => {
   assert.equal(staleness(hb, now).down, false);
   assert.equal(staleness(hb, now).stale, false);
 });
+
+test('the whale drain has its own rule line and a share-of-balance text', async () => {
+  const { shareText } = await import('../site/watch-core.js');
+  assert.equal(ruleOf('whale_drain').label, 'Whale drain');
+  assert.equal(ruleOf('whale_drain').big, true);
+  assert.match(ruleOf('whale_drain').line, /99\.9%/);
+  assert.equal(shareText(8_999), '89.99% of its balance');
+  assert.equal(shareText(10_000), '100.00% of its balance');
+  assert.equal(shareText(undefined), null);
+  assert.equal(shareText(-1), null);
+});

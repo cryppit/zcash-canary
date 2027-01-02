@@ -49,3 +49,9 @@ test('the push cap survives a restart: a saved policy still holds the seventh pu
   assert.equal(next.length, 1);
   assert.equal(next[0].moreSince, 1); // and says what was held back
 });
+
+test('a whale drain is pushed like a first move: capped, not a breakthrough', () => {
+  const p = new PushPolicy({ maxPerWindow: 1, windowBlocks: 144 });
+  assert.equal(p.offer(al('whale_drain', 'w', 100))[0]?.breakthrough, false);
+  assert.equal(p.offer(al('whale_drain', 'w2', 101)).length, 0);
+});

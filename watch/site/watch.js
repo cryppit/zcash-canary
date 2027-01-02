@@ -1,6 +1,6 @@
 // The watch page: reads the public feed and heartbeat from this site only, and filters on the device by the addresses
 // in the URL fragment. Every node is built with textContent and setAttribute, never with HTML from the feed.
-import { parseFragment, matching, fragmentFor, staleness, zecText, ago, explorerTx, explorerAddr, ruleOf, split, peakText, RULES, DEST_TEXT, STATUS_TEXT } from './watch-core.js';
+import { parseFragment, matching, fragmentFor, staleness, zecText, ago, explorerTx, explorerAddr, ruleOf, split, peakText, shareText, RULES, DEST_TEXT, STATUS_TEXT } from './watch-core.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
@@ -49,6 +49,7 @@ function card(i, now) {
   if (c.rule === 'escalation' && c.band) meta.push(`crossed ${c.band}`);
   const peak = peakText(c.fractionOfPeak);
   if (peak) meta.push(peak);
+  if (c.rule === 'whale_drain') { const share = shareText(c.shareBp); if (share) meta.push(share); if (c.history !== 'checked') meta.push('history not checked'); }
   meta.push(STATUS_TEXT[c.status] ?? String(c.status ?? ''));
   if (Number.isFinite(c.height)) meta.push(`block ${num(c.height)}`);
   if (c.caughtUp) meta.push('found late, after a restart');
@@ -58,6 +59,7 @@ function card(i, now) {
   d.append(el('summary', 'Details'));
   const rows = [['What', i.title ?? '']];
   if (c.rule === 'escalation') rows.push(['This send', `${zecText(c.amountZat ?? '0')} ZEC`]);
+  if (c.rule === 'whale_drain' && c.history === 'checked') rows.push(['History', c.shape === 'bunker' ? 'its first send ever' : 'had sent before; its last send was more than 0.01 ZEC']);
   if (sources.length) rows.push([sources.length === 1 ? 'From' : 'From (one wallet)', sources.map((s) => link(explorerAddr(s), s, 'mono'))]);
   if (txids.length) rows.push([txids.length === 1 ? 'Transaction' : `Transactions (${txids.length})`, txids.map((x) => link(explorerTx(x), short(x, 12, 8), 'mono'))]);
   if (c.receipt) rows.push(['Receipt', el('span', c.receipt, 'mono')]);

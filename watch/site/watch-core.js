@@ -71,10 +71,14 @@ export const RULES = {
   drain: { label: 'Drain', big: true, line: 'After a first move, the address falls 90% of the way to zero within an hour, by at least 1,000 ZEC.' },
   burst: { label: 'Burst', big: true, line: 'Far more sends of 5 ZEC or more than usual in 15 minutes: at least 5, ten times the address\u2019s normal rate, and 1,000 ZEC or more in total.' },
   deshield: { label: 'Deshield', big: true, line: '1,000 ZEC or more leaves the shielded pools in one transaction and lands on new transparent addresses.' },
+  whale_drain: { label: 'Whale drain', big: true, line: 'One transaction, from one watched address holding 1,000 ZEC or more and with at most two outputs, moves 99.9% or more of its balance (or 89.9 to 90%: a thief leaving a tenth behind) to somewhere the address never paid before. Its history is read only then; an alert whose history could not be read is marked as not checked.' },
   warning: { label: 'Warning', big: false, line: 'Small signals that never raise anything by themselves: under 5 ZEC sent to a new address (not listed once a wallet has made 10 such sends in a day), or dust from an address that looks like one the wallet paid.' },
 };
 export const ruleOf = (rule) => (typeof rule === 'string' && Object.hasOwn(RULES, rule) ? RULES[rule]
   : { label: typeof rule === 'string' && rule ? rule : 'unknown rule', big: true, line: '' });
+
+// A whale drain's share of the balance before, in basis points rounded down (8,999: 89.99%).
+export const shareText = (bp) => (Number.isInteger(bp) && bp >= 0 ? `${Math.floor(bp / 100)}.${String(bp % 100).padStart(2, '0')}% of its balance` : null);
 
 // The engine writes 0 when a wallet's 30-day peak is unknown; a real alert is never 0% of a known peak.
 export const peakText = (f) => (typeof f === 'number' && Number.isFinite(f) && f > 0 ? `${Math.round(f * 100)}% of 30-day peak` : null);
