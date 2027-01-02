@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initState, DEFAULTS, ZEC, type Tx, type Watch } from '../src/engine.ts';
-import { whaleCandidate, whaleJudge, whaleAlert, ledger, Ledger, WHALE, type Send } from '../src/whale.ts';
+import { whaleCandidate, whaleJudge, whaleAlert, whaleCut, whaleDecide, whaleRegister, whaleStatus, ledger, Ledger, WHALE, type Send } from '../src/whale.ts';
 import type { Parsed } from '../src/txparse.ts';
 
 const watches: Watch[] = [{ address: 'tA', cluster: 'tA' }, { address: 'tB', cluster: 'tB' }];
@@ -22,13 +22,13 @@ const spend = (outputs: Out[], o: { from?: string[]; shieldedOut?: bigint; seen?
 /** Facts the watcher supplies: every input read, no PQ input, and A's balance just before. */
 const facts = (balanceZec: string, o: { inputsRead?: boolean; pqInputs?: boolean } = {}) =>
   ({ inputsRead: o.inputsRead ?? true, pqInputs: o.pqInputs ?? false, balanceOf: () => zat(balanceZec) });
+const send = (net: string, height: number, ...dest: string[]): Send => ({ txid: `s${height}`, height, net: zat(net), to: new Set(dest) });
+const cand = (dest: string | null) => ({ address: 'tA', to: dest });
 const check = (balanceZec: string, outputs: Out[], o: Parameters<typeof spend>[1] = {}) => whaleCandidate(state(), spend(outputs, o), facts(balanceZec));
 
 test('rule 2: 999.99 ZEC before is not a whale; 1,000 ZEC is', () => {
-  assert.equal(check('999.99', [to('tNEW', '999.99')]), null);
-  const c = check('1000', [to('tNEW', '1000')]);
-  assert.equal(c?.whaleReason, 'max_transfer');
-  assert.equal(c?.shareBp, 10_000);
+  assert.equal(whaleCut(zat('999.99'), zat('999.99')), null);
+  assert.deepEqual(whaleCut(zat('1000'), zat('1000')), { shareBp: 10_000, whaleReason: 'max_transfer' });
   assert.equal(WHALE.minBalance, 1_000n * ZEC);
 });
 
@@ -42,19 +42,31 @@ test('rule 3: at most 2 outputs, the value going into the shielded pool counting
 });
 
 test('rule 4: 9,989 basis points is not enough, 9,990 is; basis points round down', () => {
-  assert.equal(check('10000', [to('tNEW', '9989')]), null);
-  assert.equal(check('10000', [to('tNEW', '9989.9999')]), null); // 9,989.999 bp rounds down to 9,989
-  const c = check('10000', [to('tNEW', '9990')]);
-  assert.deepEqual([c?.whaleReason, c?.shareBp], ['max_transfer', 9_990]);
+  const at = (zec: string) => whaleCut(zat(zec), zat('10000'));
+  assert.equal(at('9989'), null);
+  assert.equal(at('9989.9999'), null); // 9,989.999 bp rounds down to 9,989
+  assert.deepEqual(at('9990'), { shareBp: 9_990, whaleReason: 'max_transfer' });
 });
 
-test('rule 4 band: 8,990 up to (not including) 9,000 basis points is the whitehat split', () => {
-  assert.equal(check('10000', [to('tNEW', '8989')]), null);
-  assert.deepEqual([check('10000', [to('tNEW', '8990')])?.whaleReason, check('10000', [to('tNEW', '8990')])?.shareBp], ['whitehat_split', 8_990]);
-  const top = check('10000', [to('tNEW', '8999.9999')]);
-  assert.deepEqual([top?.whaleReason, top?.shareBp], ['whitehat_split', 8_999]);
-  assert.equal(check('10000', [to('tNEW', '9000')]), null);
-  assert.equal(check('10000', [to('tNEW', '9500')]), null); // between the band and 99.9%
+test('rule 4 band: 8,990 to 9,000 basis points, both included, is the whitehat split', () => {
+  const at = (zec: string) => whaleCut(zat(zec), zat('10000'));
+  assert.equal(at('8989'), null);
+  assert.deepEqual(at('8990'), { shareBp: 8_990, whaleReason: 'whitehat_split' });
+  assert.deepEqual(at('9000'), { shareBp: 9_000, whaleReason: 'whitehat_split' }); // "keep 10%" with the fee paid from the change
+  assert.equal(at('9001'), null);
+  assert.equal(at('9500'), null); // between the band and 99.9%
+});
+
+test('the pre-filter on the watcher\'s own coin count is 0.5 points wider than each cut (the history decides)', () => {
+  // Inside the margin: a candidate (its history is read), with no reason of its own on the coin count.
+  for (const [bal, out] of [['10000', '9940'], ['10000', '8940'], ['10000', '9050'], ['995', '995']]) {
+    const c = check(bal, [to('tNEW', out)]);
+    assert.ok(c, `${out} of ${bal}`);
+    assert.equal(c.whaleReason, null, `${out} of ${bal}`);
+  }
+  for (const [bal, out] of [['10000', '9939'], ['10000', '8939'], ['10000', '9051'], ['994.99', '994.99']]) assert.equal(check(bal, [to('tNEW', out)]), null, `${out} of ${bal}`);
+  assert.equal(check('10000', [to('tNEW', '8990')])?.whaleReason, 'whitehat_split');
+  assert.equal(check('1000', [to('tNEW', '1000')])?.whaleReason, 'max_transfer');
 });
 
 test('the dominant output is the largest; when it is the address itself there is no candidate', () => {
@@ -95,8 +107,28 @@ test('the candidate carries what the alert needs: address, unit, amount, destina
   assert.equal(check('20000', [to('tKNOWN', '19999.9', { fresh: false })])?.destination, 'known');
 });
 
-const send = (net: string, height: number, ...dest: string[]): Send => ({ txid: `s${height}`, height, net: zat(net), to: new Set(dest) });
-const cand = (dest: string | null) => ({ address: 'tA', to: dest });
+test('after a full read, rules 2 and 4 are judged again on the history\'s own balance, as the replay did', () => {
+  const c = check('20100', [to('tNEW', '19999.9999')])!; // a deposit earlier in the block: 9,950 bp on the coin count
+  assert.equal(c.whaleReason, null);
+  assert.deepEqual(whaleDecide(c, { balance: zat('20000'), sends: [] }), { history: 'checked', shape: 'bunker', shareBp: 9_999, whaleReason: 'max_transfer', balanceFrom: 'history' });
+  assert.equal(whaleDecide(c, { balance: zat('40000'), sends: [] }), null); // the history holds twice the coins: 50%
+  assert.equal(whaleDecide(c, { balance: zat('999'), sends: [] }), null);
+  assert.equal(whaleDecide(c, { balance: zat('20000'), sends: [send('1', 5, 'tNEW')] }), null); // paid before
+  // Unread history: the coin count's own numbers, if they meet the cuts; inside the margin only, nothing.
+  assert.equal(whaleDecide(c, null), null);
+  const d = check('20000', [to('tNEW', '19999.9999')])!;
+  assert.deepEqual(whaleDecide(d, null), { history: 'unchecked', shareBp: 9_999, whaleReason: 'max_transfer', balanceFrom: 'coins' });
+});
+
+test('the alert\'s status is the transaction\'s; with its record forgotten, the watcher\'s last known one', () => {
+  const s = state();
+  const c = check('20000', [to('tNEW', '19999.9')], { seen: 'mempool' })!;
+  assert.equal(whaleStatus(s, c), 'mempool');
+  assert.equal(whaleStatus(s, { ...c, lastStatus: 'dropped' }), 'dropped');
+  s.seen.set('tx1', { status: 'confirmed', alerts: [], effects: [] });
+  assert.equal(whaleStatus(s, { ...c, lastStatus: 'dropped' }), 'confirmed');
+});
+
 
 test('rule 5: a destination the address paid before, at any time in its history, is not a whale drain', () => {
   assert.equal(whaleJudge(cand('tOLD'), [send('5', 10, 'tOLD'), send('3', 20, 'tX')]), null);
@@ -136,23 +168,21 @@ test('the ledger is built from the history alone: balance, and each send\'s net,
   assert.throws(() => inc.add(h[0].height, h[0].parsed), /order/);
 });
 
-test('whaleAlert: a whale_drain alert in the existing format, registered with its transaction for later status updates', () => {
+test('whaleAlert: a whale_drain alert in the existing format; registering it lets later status updates cover it', () => {
   const s = state();
   const t = spend([to('tNEW', '19999.9')], { seen: 'mempool' });
   s.seen.set(t.txid, { status: 'mempool', alerts: ['tx1:first_move:tA'], effects: [] });
   const c = whaleCandidate(s, t, facts('20000'))!;
-  const a = whaleAlert(s, c, { history: 'checked', shape: 'bunker' });
+  const a = whaleAlert(s, c, whaleDecide(c, { balance: zat('20000'), sends: [] })!, 'mempool');
   assert.deepEqual({ ...a, receipt: '' }, { id: 'tx1:whale_drain:tA', rule: 'whale_drain', cluster: 'tA', height: 500, status: 'mempool',
     sources: ['tA'], txids: ['tx1'], amountZat: zat('19999.9'), destination: 'fresh', shape: 'bunker', whaleReason: 'max_transfer', shareBp: 9_999,
-    history: 'checked', receipt: '' });
+    history: 'checked', balanceFrom: 'history', receipt: '' });
   assert.match(a.receipt, /^[0-9a-f]{64}$/);
+  assert.deepEqual(s.seen.get('tx1')!.alerts, ['tx1:first_move:tA']); // building it registers nothing
+  whaleRegister(s, a); whaleRegister(s, a);
   assert.deepEqual(s.seen.get('tx1')!.alerts, ['tx1:first_move:tA', 'tx1:whale_drain:tA']);
-  // Unchecked: no shape; a different receipt. A transaction confirmed meanwhile gives a confirmed alert.
-  s.seen.get('tx1')!.status = 'confirmed';
-  const u = whaleAlert(s, { ...c, txid: 'tx1' }, { history: 'unchecked' });
-  assert.equal(u.status, 'confirmed');
-  assert.equal(u.shape, undefined);
-  assert.equal(u.history, 'unchecked');
+  const u = whaleAlert(s, c, whaleDecide(c, null)!, 'confirmed');
+  assert.deepEqual([u.status, u.shape, u.history, u.balanceFrom], ['confirmed', undefined, 'unchecked', 'coins']);
   assert.notEqual(u.receipt, a.receipt);
 });
 

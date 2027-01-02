@@ -30,7 +30,7 @@ const CREDITED_MAX = 50_000; // coins counted ahead of their own transaction; fo
 export const WHALE_HISTORY_MAX_TXS = 30_000;
 export const WHALE_HISTORY_MAX_MS = 240_000;
 import { parseRaw, type Parsed } from './txparse.ts';
-import { Ledger, whaleAlert, whaleCandidate, whaleJudge, type Send, type WhaleCandidate } from './whale.ts';
+import { Ledger, whaleAlert, whaleCandidate, whaleDecide, whaleRegister, whaleStatus, type WhaleCandidate } from './whale.ts';
 import { decode, encode } from './checkpoint.ts';
 
 export interface PulledUtxo { txid: string; index: number; address: string; value: bigint; height: number }
@@ -52,6 +52,7 @@ export interface Counts {
   joined?: number; prevoutLookups?: number; prevoutErrors?: number; prevoutSkipped?: number; pulls?: number; pullErrors?: number; pullsCut?: number;
   pullsAbandoned?: number;
   whaleReads?: number; whaleUnchecked?: number; // whale candidates whose history was read, and those past a cap or unreadable
+  whaleErrors?: number; // whale alerts that failed to go out (logged; kept for the next start)
 }
 type Count = keyof Counts;
 /** offHash: times this server reported a block that differs from the one the others confirmed at that height. */
@@ -64,6 +65,8 @@ export interface WatcherOptions {
   startHeight?: number;
   /** Caps on a whale candidate's history read (defaults WHALE_HISTORY_MAX_TXS and WHALE_HISTORY_MAX_MS). */
   whale?: { maxTxs?: number; maxMs?: number };
+  /** Where the watcher reports a failure it would otherwise have to swallow (a whale alert that could not go out). */
+  log?: (msg: string) => void;
 }
 
 const key = (txid: string, index: number) => `${txid}:${index}`;
@@ -200,6 +203,8 @@ export class Watcher {
         this.mempool.delete(txid);
         for (const [k, v] of this.spentBy.get(txid) ?? []) this.index.set(k, v);
         this.unspend(txid);
+        const wc = this.whalePending.get(txid);
+        if (wc) wc.lastStatus = 'dropped';
         for (const a of dropped(this.o.engine, txid)) this.o.emit(a);
       }
       // Forget transactions settled more than two days below the safe height: a reorg that deep does not happen, and
@@ -235,25 +240,31 @@ export class Watcher {
     for (;;) { const q = this.whaleQueue; await q; if (q === this.whaleQueue) return; }
   }
 
-  /** Queues the history read for a whale candidate; its alert is emitted when the read ends (see src/whale.ts). */
+  /** Queues the history read for a whale candidate; its alert is emitted when the read ends (see src/whale.ts). It
+   * leaves the pending list (and the checkpoint) only once the alert went out or was decided against: one whose emit
+   * failed is logged, counted, and made again at the next start. Nothing is raised for a transaction dropped meanwhile. */
   private whaleRead(c: WhaleCandidate) {
     this.whalePending.set(c.txid, c);
+    const e = this.o.engine;
     const run = async () => {
-      const sends = await this.whaleHistory(c);
-      this.whalePending.delete(c.txid);
+      const h = await this.whaleHistory(c);
       this.bump('whaleReads');
-      if (!sends) this.bump('whaleUnchecked');
-      const shape = sends ? whaleJudge(c, sends) : undefined;
-      if (shape === null) return; // read in full: paid before, or the last send was a probe
-      this.o.emit(whaleAlert(this.o.engine, c, shape ? { history: 'checked', shape } : { history: 'unchecked' }));
+      if (!h) this.bump('whaleUnchecked');
+      const d = whaleDecide(c, h), status = whaleStatus(e, c);
+      if (d && status !== 'dropped') { const a = whaleAlert(e, c, d, status); this.o.emit(a); whaleRegister(e, a); }
+      this.whalePending.delete(c.txid);
     };
     const p = this.whaleQueue.then(run);
-    this.whaleQueue = p.catch(() => {});
+    this.whaleQueue = p.catch((err: unknown) => {
+      this.bump('whaleErrors');
+      this.o.log?.(`whale drain ${c.txid}: the alert did not go out (${err instanceof Error ? err.message : String(err)}); kept for the next start`);
+    });
   }
 
-  /** The candidate address's sends before its transaction's height, from its whole history; null when the history can't
-   * be read in full within the caps (a failure, a stream out of order, more than maxTxs, or past maxMs). */
-  private async whaleHistory(c: WhaleCandidate): Promise<Send[] | null> {
+  /** The candidate address's ledger (balance and sends) from its whole history before its transaction's height; null
+   * when the history can't be read in full within the caps (a failure, a stream out of order, more than maxTxs, or
+   * past maxMs). */
+  private async whaleHistory(c: WhaleCandidate): Promise<Ledger | null> {
     const get = this.o.chain.addressHistory;
     if (!get) return null;
     const maxTxs = this.o.whale?.maxTxs ?? WHALE_HISTORY_MAX_TXS, maxMs = this.o.whale?.maxMs ?? WHALE_HISTORY_MAX_MS;
@@ -268,7 +279,7 @@ export class Watcher {
         next.catch(() => {}); // a read that loses the race may still fail later
         const r = await Promise.race([next, late]);
         if (r === 'late') return null;
-        if (r.done) { it = undefined; return L.sends; }
+        if (r.done) { it = undefined; return L; }
         if (n >= maxTxs) return null;
         L.add(r.value.height, this.parse(r.value.hex));
       }
@@ -333,7 +344,12 @@ export class Watcher {
   private async process(p: Parsed, seen: 'mempool' | 'block', height: number) {
     const e = this.o.engine;
     const prior = this.built.get(p.txid);
-    if (prior) { for (const a of apply(e, { ...prior, seen, height })) this.o.emit(a); return; }
+    if (prior) {
+      const wc = this.whalePending.get(p.txid); // its history still being read: remember what happened, in case the engine forgets
+      if (wc && seen === 'block') wc.lastStatus = 'confirmed';
+      for (const a of apply(e, { ...prior, seen, height })) this.o.emit(a);
+      return;
+    }
 
     type Entry = { k: string; v: { address: string; value: bigint } };
     const resolved = p.inputs.map((i) => ({ k: key(i.prevTxid, i.prevIndex), v: this.index.get(key(i.prevTxid, i.prevIndex)) }))
@@ -384,9 +400,9 @@ export class Watcher {
     if (p.shieldedIn > 0n) outputs.push({ address: null, pool: 'ironwood', value: p.shieldedIn, fresh: false }); // since NU8 new shielding goes to Ironwood (ZIP 219)
     const tx: Tx = { txid: p.txid, height, seen, inputs, outputs, shieldedOut: p.shieldedOut };
     this.built.set(p.txid, tx);
-    // Whale rules 1-4 on the balance just before: the address's coins in the index (this transaction's still in it) plus
-    // its inputs read from previous transactions. Not the engine's wallet balance: that one sums every address of a
-    // joined wallet and leaves sends under 5 ZEC out, and 99.9% of 1,000 ZEC leaves only 1 ZEC of slack.
+    // The whale pre-filter on the balance just before as the watcher counts it: the address's coins in the index (this
+    // transaction's still in it) plus its inputs read from previous transactions. Not the engine's wallet balance: that
+    // one sums every address of a joined wallet and leaves sends under 5 ZEC out. The history read decides rules 2 and 4.
     const whale = this.o.chain.addressHistory ? whaleCandidate(e, tx, { inputsRead: spends.length === p.inputs.length, pqInputs: p.inputs.some((i) => i.pq),
       balanceOf: (a) => { let t = 0n; for (const c of this.index.values()) if (c.address === a) t += c.value; for (const r of extra) if (r.v.address === a) t += r.v.value; return t; } }) : null;
 

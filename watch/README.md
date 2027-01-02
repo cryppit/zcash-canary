@@ -43,23 +43,37 @@ forum t/60424 (posts 25 to 31). It fires when one transaction
 1. spends coins of one watched address only (no other address, no post-quantum input, no shielded value going in),
 2. from an address that held 1,000 ZEC or more just before,
 3. has at most two outputs (the value going into the shielded pool counts as one),
-4. sends at least 99.9% of that balance in its largest output, or 89.9% up to 90%,
+4. sends at least 99.9% of that balance in its largest output, or 89.9% to 90% (both included),
 5. to somewhere other than the address itself that the address never paid before,
 6. and the address either never sent before (shape `bunker`) or its last earlier send moved more than 0.01 ZEC (shape
    `theft`). A last send of 0.01 ZEC or less looks like an owner's test, and nothing is raised.
 
 Shares are whole basis points, rounded down. The 89.9 to 90% band (reason `whitehat_split`; otherwise `max_transfer`)
 is there because a thief can leave a tenth behind: the publicly reported hot-wallet theft in the backtest moved 89.9995%
-of the address's balance, which 99.9% alone misses (zeckzodel, posts 29 and 31). Exchange addresses are not skipped:
-the watcher stays addresses-only.
+of the address's balance, which 99.9% alone misses (zeckzodel, posts 29 and 31). It includes exactly 90%, where a "keep
+10%" split that pays its fee from the change lands. Exchange addresses are not skipped: the watcher stays
+addresses-only.
 
-Rules 1 to 4 use what the watcher already has: the address's coins just before the transaction. Only when they pass (1
-of 1,129 watched spends on a replayed day) does it read the address's whole history from the same light-wallet servers
-(GetTaddressTxids) for rules 5 and 6, one read at a time, capped at 30,000 transactions and 4 minutes (the backtest's
-hot wallet: 13,510 transactions in 74 s). If the history can't be read within that, the alert still goes out, marked
-`unchecked` and with no shape. The read never delays the other alerts; this one follows them. Replayed on the
-backtest's data (not redistributed): 6 alerts on the five cases, the hot-wallet theft among them, and 1 on a day of
-1,517 transactions touching the watch list: 16,114 ZEC going into the shielded pool from an address that had never sent.
+The watcher first checks rules 1 to 4 on what it already has: the address's coins just before the transaction, with
+each cut 0.5 points wider, because that count can differ from the chain's (a deposit earlier in the same block, a coin
+it never saw). Only when that passes (1 of 1,129 watched spends on a replayed day) does it read the address's whole
+history from the same light-wallet servers (GetTaddressTxids, from a server that has reached the height asked), one read
+at a time, capped at 30,000 transactions and 4 minutes (the backtest's hot wallet: 13,510 transactions in 74 s). Rules 2
+and 4 are then judged again on the balance of that history, up to the block before (`balanceFrom: history`), and rules 5
+and 6 on its sends. If the history can't be read within the caps, the alert still goes out when the watcher's own count
+meets the exact cuts, marked `unchecked`, with no shape and `balanceFrom: coins`. The read never delays the other
+alerts; this one follows them, and nothing is raised for a transaction that was dropped meanwhile. Whale drains have
+their own push cap, so the other rules' pushes are unchanged. Replayed on the backtest's data (not redistributed): 6
+alerts on the five cases, the hot-wallet theft among them, and 1 on a day of 1,517 transactions touching the watch list:
+16,114 ZEC going into the shielded pool from an address that had never sent.
+
+Known limits of this alert:
+
+- An earlier send that is not mined yet when the drain is judged (a probe still in the mempool, or one in the drain's
+  own block) is not in the history read, so it counts neither as the last earlier send nor as a destination paid.
+- Reads are one at a time: if N addresses pass at once, the last alert can wait up to about 4N minutes.
+- An address with more than 30,000 transactions in its history gets `unchecked` on every sweep that passes.
+- After a hard crash (no checkpoint at stop), an alert can go out twice, as with the other rules.
 
 A block counts only when two servers report the same block at that height. A mempool sighting alerts at once and is
 followed by "confirmed" or "dropped (never mined)". If a block both servers agreed on is later replaced, the replacement
@@ -137,6 +151,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (206 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
+`npm run test:watch` from the root (216 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
 reorgs, checkpoints, feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.

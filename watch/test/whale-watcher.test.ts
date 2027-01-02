@@ -34,19 +34,24 @@ tx('eB2', [['eB1', 1]], [['tCUST2', '1.015633'], ['tB', '0.974267']], { height: 
 tx('fC', [['outside', 4]], [['tC', '5000']], { height: 30 });
 tx('eC', [['fC', 0]], [['tDEST', '10'], ['tC', '4989.9']], { height: 35 });
 
-const HISTORY: Record<string, string[]> = { tA: ['fA'], tB: ['fB0', 'eB1', 'fB1', 'fB2', 'eB2'], tC: ['fC', 'eC'] };
-const WATCH: Watch[] = [{ address: 'tA', cluster: 'tA' }, { address: 'tB', cluster: 'tB' }, { address: 'tC', cluster: 'tC' }];
+// tD: two coins of 20,000 ZEC on chain, only one of them in the watcher's index (a review case).
+tx('fD1', [['outside', 5]], [['tD', '20000']], { height: 20 });
+tx('fD2', [['outside', 6]], [['tD', '20000']], { height: 21 });
+
+const HISTORY: Record<string, string[]> = { tA: ['fA'], tB: ['fB0', 'eB1', 'fB1', 'fB2', 'eB2'], tC: ['fC', 'eC'], tD: ['fD1', 'fD2'] };
+const WATCH: Watch[] = [{ address: 'tA', cluster: 'tA' }, { address: 'tB', cluster: 'tB' }, { address: 'tC', cluster: 'tC' }, { address: 'tD', cluster: 'tD' }];
 const seed = (cluster: string, zec: string): ClusterSeed => ({ cluster, balance: zat(zec), peak30d: zat(zec), medianDailyOutflow: 0n, dailyOutflowTxs: 0 });
-const SEEDS = [seed('tA', '20000'), seed('tB', '19108.68849938'), seed('tC', '4989.9')];
+const SEEDS = [seed('tA', '20000'), seed('tB', '19108.68849938'), seed('tC', '4989.9'), seed('tD', '20000')];
 const UTXOS = [
   { txid: 'fA', index: 0, address: 'tA', value: zat('20000') },
   { txid: 'fB1', index: 0, address: 'tB', value: zat('17201.77650816') }, { txid: 'fB2', index: 0, address: 'tB', value: zat('1905.93772422') },
   { txid: 'eB2', index: 1, address: 'tB', value: zat('0.974267') },
   { txid: 'eC', index: 1, address: 'tC', value: zat('4989.9') },
+  { txid: 'fD1', index: 0, address: 'tD', value: zat('20000') },
 ];
 
 const gate = () => { let open!: () => void; const p = new Promise<void>((r) => { open = r; }); return { p, open }; };
-interface Opts { noHistory?: boolean; fail?: boolean; hang?: boolean; wait?: Promise<void>; maxTxs?: number; maxMs?: number }
+interface Opts { noHistory?: boolean; fail?: boolean; hang?: boolean; wait?: Promise<void>; maxTxs?: number; maxMs?: number; throwOn?: Alert['rule'] }
 function setup(o: Opts = {}) {
   const calls: Array<[string, number, number]> = [];
   const log: string[] = [];
@@ -67,11 +72,14 @@ function setup(o: Opts = {}) {
     }) }),
   };
   const alerts: Alert[] = [];
+  const logged: string[] = [];
+  let throwOn = o.throwOn;
   const opts = { engine: initState(DEFAULTS, WATCH, SEEDS), chain, parse, agree: 2, startHeight: 100, utxos: UTXOS,
-    emit: (a: Alert) => { alerts.push(a); log.push(`${a.rule}:${a.status}`); }, whale: { maxTxs: o.maxTxs, maxMs: o.maxMs ?? 2_000 } };
+    emit: (a: Alert) => { if (a.rule === throwOn) { throwOn = undefined; throw new Error('disk full'); } alerts.push(a); log.push(`${a.rule}:${a.status}`); },
+    whale: { maxTxs: o.maxTxs, maxMs: o.maxMs ?? 2_000 }, log: (m: string) => logged.push(m) };
   const w = new Watcher(opts);
   const block = async (h: number, txids: string[], ww = w) => { for (const host of ['a', 'b']) await ww.onBlock(host, h, `H${h}`, [`cb${h}`, ...txids]); };
-  return { w, alerts, calls, log, block, opts, maxInFlight: () => maxInFlight };
+  return { w, alerts, calls, log, logged, block, opts, maxInFlight: () => maxInFlight };
 }
 const whale = (a: Alert[]) => a.filter((x) => x.rule === 'whale_drain');
 const others = (a: Alert[]) => a.filter((x) => x.rule !== 'whale_drain' && !(x.rule === 'status' && x.refersTo?.includes(':whale_drain:')));
@@ -87,7 +95,7 @@ test('a never-spent holder sending everything to a new address: whale drain, bun
   assert.deepEqual(calls, [['tA', 1, 100]]);
   const [a] = whale(alerts);
   assert.deepEqual({ ...a, receipt: '' }, { id: 'dA:whale_drain:tA', rule: 'whale_drain', cluster: 'tA', height: 101, status: 'confirmed', sources: ['tA'],
-    txids: ['dA'], amountZat: zat('19999.9999'), destination: 'fresh', shape: 'bunker', whaleReason: 'max_transfer', shareBp: 9_999, history: 'checked', receipt: '' });
+    txids: ['dA'], amountZat: zat('19999.9999'), destination: 'fresh', shape: 'bunker', whaleReason: 'max_transfer', shareBp: 9_999, history: 'checked', balanceFrom: 'history', receipt: '' });
   assert.equal(alerts.at(-1), a); // after the current rules' alerts for the same transaction
 });
 
@@ -124,7 +132,7 @@ test('a history that cannot be read still gives the alert, marked unchecked, wit
     await block(101, ['dB']);
     await w.whaleSettled();
     const [a] = whale(alerts);
-    assert.deepEqual([a?.history, a?.shape, a?.whaleReason], ['unchecked', undefined, 'whitehat_split'], JSON.stringify(o));
+    assert.deepEqual([a?.history, a?.shape, a?.whaleReason, a?.balanceFrom], ['unchecked', undefined, 'whitehat_split', 'coins'], JSON.stringify(o));
   }
   const exact = setup({ maxTxs: 5 }); // exactly the cap is read in full
   await exact.block(101, ['dB']); await exact.w.whaleSettled();
@@ -227,4 +235,62 @@ test('the shielded pool counts as one output and as a new destination (the 16,11
   await w.whaleSettled();
   const [a] = whale(alerts);
   assert.deepEqual([a.destination, a.shape, a.whaleReason, a.shareBp], ['shielded', 'bunker', 'max_transfer', 9_999]);
+});
+
+// Review of 2 Jan 2027: the balance for rules 2 and 4 is the history's, as filter-v2; the coin count only pre-filters.
+tx('depA', [['outside', 7]], [['tA', '100']]);
+test('a deposit earlier in the same block: judged on the history up to the block before, 9,999 bp bunker (was 9,950, missed)', async () => {
+  const { w, alerts, block } = setup();
+  await block(101, ['depA', 'dA']);
+  await w.whaleSettled();
+  const [a] = whale(alerts);
+  assert.deepEqual([a?.shareBp, a?.whaleReason, a?.shape, a?.balanceFrom], [9_999, 'max_transfer', 'bunker', 'history']);
+});
+
+tx('dD', [['fD1', 0]], [['tNEWD', '19999.9999']]);
+test('the index holding one of two coins: the history says 50% of the balance, so no whale drain (was 9,999 bp bunker)', async () => {
+  const { w, alerts, calls, block } = setup();
+  await block(101, ['dD']);
+  await w.whaleSettled();
+  assert.deepEqual(calls, [['tD', 1, 100]]);
+  assert.deepEqual(whale(alerts), []);
+});
+
+test('dropped before its history read ends: no whale alert (and so no push)', async () => {
+  tx('dA3', [['fA', 0]], [['tNEW3', '19999.9999']], { expiry: 102 });
+  const g = gate();
+  const { w, alerts, block } = setup({ wait: g.p });
+  await w.onMempool('a', 'dA3', 101);
+  await block(101, []); await block(102, []);
+  g.open();
+  await w.whaleSettled();
+  assert.deepEqual(alerts.filter((a) => a.txids.includes('dA3')).map((a) => [a.rule, a.status]),
+    [['first_move', 'mempool'], ['drain', 'mempool'], ['status', 'dropped'], ['status', 'dropped']]);
+});
+
+test('its record forgotten meanwhile: the status the watcher last knew (confirmed gives the alert, dropped gives none)', async () => {
+  for (const [end, want] of [['confirmed', [['whale_drain', 'confirmed']]], ['dropped', []]] as const) {
+    const t = tx(`dA4${end}`, [['fA', 0]], [['tNEW4', '19999.9999']], { expiry: 102 });
+    const g = gate();
+    const { w, alerts, block, opts } = setup({ wait: g.p });
+    await w.onMempool('a', t, 101);
+    if (end === 'confirmed') await block(101, [t]); else { await block(101, []); await block(102, []); }
+    opts.engine.seen.delete(t); // as forget() does two days on
+    g.open();
+    await w.whaleSettled();
+    assert.deepEqual(whale(alerts).map((a) => [a.rule, a.status]), want, end);
+  }
+});
+
+test('an alert that fails to go out is logged, counted, and kept for the next start; it is not lost silently', async () => {
+  const { w, alerts, logged, block, opts } = setup({ throwOn: 'whale_drain' });
+  await block(101, ['dA']);
+  await w.whaleSettled();
+  assert.deepEqual(whale(alerts), []);
+  assert.equal(w.health().counts.whaleErrors, 1);
+  assert.ok(logged.some((m) => m.includes('dA') && m.includes('disk full')), logged.join());
+  const again: Alert[] = [];
+  const w2 = Watcher.restore(await w.checkpoint(), { ...opts, emit: (a: Alert) => again.push(a) });
+  await w2.whaleSettled();
+  assert.deepEqual(whale(again).map((a) => [a.id, a.status]), [['dA:whale_drain:tA', 'confirmed']]);
 });

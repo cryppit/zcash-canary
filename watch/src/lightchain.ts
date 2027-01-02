@@ -79,23 +79,36 @@ export function streamCall(host: string, method: string, body: Uint8Array, o: { 
   return it;
 }
 
+/** A server's tip (GetLatestBlock), over a connection of its own that is closed after. */
+async function tipOf(host: string): Promise<number> {
+  const it = streamCall(host, 'GetLatestBlock', new Uint8Array(), { timeoutMs: 15_000 });
+  try { const r = await it.next(); if (r.done) throw new Error(`${host}: no tip`); return Number(num(decode(r.value), 1)); }
+  finally { await it.return?.(); }
+}
+
 /** GetTaddressTxids (address 1; range 2: start 1, end 2) as one stream of raw transactions with their heights, read in
  * as many calls as it takes: zec.rocks ends every call after 30 s ("context deadline exceeded"; measured 2 Jan 2027 at
  * 3,658 transactions of a 13,500-transaction history), so a call cut after it brought something new is made again from
  * the last height delivered, on the same server, skipping that block's transactions already given. A call that brings
  * nothing new moves to the next server; with none left the stream fails, after what it delivered (the caller then
- * knows the history is not complete). The caller's caps bound how long this goes on. */
+ * knows the history is not complete). A server is used only once its tip has reached `to` (the watcher asks up to the
+ * block before a mined transaction, or up to the tip for a mempool one). The caller's caps bound how long this goes on. */
 export function taddressHistory(hosts: string[], address: string, from: number, to: number): AsyncIterableIterator<HistoryTx> {
   const request = (start: number) => message(fieldBytes(1, new TextEncoder().encode(address)),
     fieldBytes(2, message(fieldBytes(1, fieldVarint(1, start)), fieldBytes(2, fieldVarint(1, to)))));
   let cur: AsyncIterableIterator<Uint8Array> | undefined, i = 0, stopped = false, progressed = false;
   let last = 0, atLast = new Set<string>(); // the last height delivered and its transactions (raw hex)
+  let ready = -1; // the host whose tip was checked
   let skip = new Set<string>(), resumedAt = -1; // a resumed call repeats the block at its start height
   const it: AsyncIterableIterator<HistoryTx> = {
     async next() {
       for (;;) {
         if (stopped) return { value: undefined, done: true };
         if (!cur) {
+          if (ready !== i) { // a server behind the height asked for would answer with a history that looks complete but isn't
+            try { const tip = await tipOf(hosts[i]); if (tip < to) throw new Error(`${hosts[i]}: tip ${tip} is below ${to}`); ready = i; }
+            catch (e) { if (++i >= hosts.length) throw e; continue; }
+          }
           resumedAt = last > 0 ? last : -1; skip = new Set(atLast); progressed = false;
           cur = streamCall(hosts[i], 'GetTaddressTxids', request(last > 0 ? last : from), { timeoutMs: WHALE_HISTORY_MAX_MS });
         }

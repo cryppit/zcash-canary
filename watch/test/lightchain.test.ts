@@ -36,10 +36,12 @@ import { lightChain, streamCall } from '../src/lightchain.ts';
 import { frame } from '../../src/lightwalletd.ts';
 
 type Reply = (s: http2.ServerHttp2Stream, body: Buffer) => void;
-async function serve(reply: Reply): Promise<{ host: string; bodies: Buffer[]; closed: () => number; stop: () => Promise<void> }> {
+// Every server answers GetLatestBlock with `tip` (the history is read only from one that has reached the height asked).
+async function serve(reply: Reply, o: { tip?: number } = {}): Promise<{ host: string; bodies: Buffer[]; closed: () => number; stop: () => Promise<void> }> {
   const bodies: Buffer[] = []; let closed = 0;
   const server = http2.createServer();
-  server.on('stream', (s) => {
+  server.on('stream', (s, headers) => {
+    if (String(headers[':path']).endsWith('/GetLatestBlock')) { s.on('data', () => {}); s.on('end', () => okStream([message(fieldVarint(1, o.tip ?? 10_000_000))])(s, Buffer.alloc(0))); return; }
     const chunks: Buffer[] = [];
     s.on('data', (d: Buffer) => chunks.push(d));
     s.on('close', () => { closed++; });
@@ -134,4 +136,14 @@ test('a reader slower than the server pauses the stream and still gets every mes
     }
     assert.deepEqual([n, ok], [5_000, true]);
   } finally { await srv.stop(); }
+});
+
+test('the history is read only from a server whose tip has reached the last height asked; with none, it fails', async () => {
+  const behind = await serve(okStream([rawTx('aa01', 10)]), { tip: 98 });
+  const level = await serve(okStream([rawTx('aa01', 10), rawTx('bb02', 99)]), { tip: 99 });
+  try {
+    assert.deepEqual((await collect(lightChain([behind.host, level.host]).addressHistory!('t1A', 1, 99))).map((t) => t.hex), ['aa01', 'bb02']);
+    assert.equal(behind.bodies.length, 0); // its history was never asked for
+    await assert.rejects(collect(lightChain([behind.host]).addressHistory!('t1A', 1, 99)), /tip 98 is below 99/);
+  } finally { await Promise.all([behind.stop(), level.stop()]); }
 });

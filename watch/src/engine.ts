@@ -51,7 +51,9 @@ export interface Alert {
   reason?: 'probe' | 'lookalike'; mimics?: string; receipt: string;
   // whale_drain only (src/whale.ts): the shape from the address's history, why rule 4 passed, the dominant output's share
   // of the balance before in basis points (rounded down), and whether the history was read within the cap.
+  // balanceFrom: the balance those shares are of ('history': the address's own history; 'coins': the watcher's count).
   shape?: 'theft' | 'bunker'; whaleReason?: 'max_transfer' | 'whitehat_split'; shareBp?: number; history?: 'checked' | 'unchecked';
+  balanceFrom?: 'history' | 'coins';
 }
 
 interface Incident { id: string; opened: number; cumulative: Zat; zatBand: number; pctBand: number; txids: string[]; drained: boolean }

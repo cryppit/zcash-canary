@@ -55,3 +55,19 @@ test('a whale drain is pushed like a first move: capped, not a breakthrough', ()
   assert.equal(p.offer(al('whale_drain', 'w', 100))[0]?.breakthrough, false);
   assert.equal(p.offer(al('whale_drain', 'w2', 101)).length, 0);
 });
+
+test('whale drains have their own cap: the current rules push exactly as they would without them', () => {
+  const run = (withWhale: boolean) => {
+    const p = new PushPolicy(); const out: unknown[] = [];
+    for (let i = 0; i < 5; i++) out.push(p.offer(al('first_move', `f${i}`, 100 + i, { id: `fm${i}` })).map((x) => [x.alert.id, x.moreSince, x.topics]));
+    if (withWhale) assert.equal(p.offer(al('whale_drain', 'w', 105)).length, 1);
+    for (let i = 5; i < 8; i++) out.push(p.offer(al('first_move', `f${i}`, 101 + i, { id: `fm${i}` })).map((x) => [x.alert.id, x.moreSince, x.topics]));
+    return { out, state: { recent: p.state().recent, held: p.state().held } };
+  };
+  assert.deepEqual(run(true), run(false));
+  const p = new PushPolicy({ maxPerWindow: 1, windowBlocks: 144 });
+  p.offer(al('whale_drain', 'w', 100)); p.offer(al('whale_drain', 'w2', 101));
+  const restored = new PushPolicy({ maxPerWindow: 1, windowBlocks: 144 }, p.state());
+  assert.equal(restored.offer(al('whale_drain', 'w3', 102)).length, 0); // the whale cap survives a restart
+  assert.equal(restored.offer(al('first_move', 'f', 102)).length, 1);   // and never takes the current rules' room
+});

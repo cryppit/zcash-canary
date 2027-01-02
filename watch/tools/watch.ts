@@ -104,7 +104,7 @@ const agree = Math.min(2, hosts.length);
 let made: Watcher | null = null;
 if (saved) {
   try {
-    made = Watcher.restore(saved, { engine: initState(DEFAULTS, watches, []), chain, utxos: [], agree, emit });
+    made = Watcher.restore(saved, { engine: initState(DEFAULTS, watches, []), chain, utxos: [], agree, emit, log });
     log(`resumed from checkpoint at safe height ${made.health().safeHeight}; ${tip0 - made.health().safeHeight} blocks to catch up`);
   } catch (e) {
     if (!(e instanceof CheckpointMismatch)) throw e;
@@ -118,7 +118,7 @@ if (!made) {
   const seededTip = await any(getLatestHeight);
   if (seededTip > tip0) log(`blocks ${tip0 + 1}-${seededTip} were mined while seeding: moves in them are not checked`);
   tip0 = seededTip;
-  made = new Watcher({ engine: initState(DEFAULTS, watches, seeds), chain, utxos, agree, emit, startHeight: tip0 });
+  made = new Watcher({ engine: initState(DEFAULTS, watches, seeds), chain, utxos, agree, emit, log, startHeight: tip0 });
 }
 const watcher: Watcher = made;
 async function saveCheckpoint() {

@@ -8,7 +8,7 @@ export interface Stored {
   amountZat: string; cumulativeZat?: string; fractionOfPeak?: number; destination?: string; band?: string; incident?: string;
   probeTxid?: string; refersTo?: string; reason?: string; mimics?: string; receipt: string; observedAt: string;
   caughtUp?: boolean; // found after a restart, while replaying blocks the watcher had missed
-  shape?: string; whaleReason?: string; shareBp?: number; history?: string; // whale_drain only (src/whale.ts)
+  shape?: string; whaleReason?: string; shareBp?: number; history?: string; balanceFrom?: string; // whale_drain only (src/whale.ts)
 }
 
 const zec = (zat: string) => {
@@ -43,7 +43,8 @@ function content(s: Stored, status: string): string {
     `Amount: ${exact(s.amountZat)} ZEC${s.fractionOfPeak !== undefined ? ` (${(s.fractionOfPeak * 100).toFixed(2)}% of the 30-day peak)` : ''}`];
   if (s.cumulativeZat && s.rule === 'escalation') lines.push(`Running total: ${exact(s.cumulativeZat)} ZEC`);
   if (s.rule === 'whale_drain') {
-    lines.push(`Share of the balance before: ${bpText(s.shareBp)} (${s.whaleReason === 'whitehat_split' ? 'in the 89.90 to 90.00% band' : '99.90% or more'})`);
+    const basis = s.balanceFrom === 'coins' ? ' (the watcher\'s own count of its coins, the history not read)' : '';
+    lines.push(`Share of the balance before${basis}: ${bpText(s.shareBp)} (${s.whaleReason === 'whitehat_split' ? 'in the 89.90 to 90.00% band, both included' : '99.90% or more'})`);
     lines.push(s.history !== 'checked' ? 'History: not read within the watcher\'s limits, so whether it paid this address before is not checked'
       : s.shape === 'bunker' ? 'History: read in full; its first send ever'
         : 'History: read in full; it had sent before, its last send more than 0.01 ZEC, and never paid this address');
@@ -66,7 +67,7 @@ function feeds(name: string, idBase: string, entries: Entry[]): { json: string; 
   const items = entries.map((e) => ({ id: e.s.id, title: title(e.s), content_text: content(e.s, e.status), date_published: e.s.observedAt, date_modified: e.modified,
     _canary: { rule: e.s.rule, status: e.status, cluster: e.s.cluster, sources: e.s.sources, txids: e.s.txids, amountZat: e.s.amountZat, height: e.s.height,
       destination: e.s.destination ?? null, fractionOfPeak: e.s.fractionOfPeak ?? null, cumulativeZat: e.s.rule === 'escalation' ? (e.s.cumulativeZat ?? null) : null, band: e.s.band ?? null, incident: e.s.incident ?? null, caughtUp: e.s.caughtUp === true, receipt: e.s.receipt,
-      ...(e.s.rule === 'whale_drain' ? { shape: e.s.shape ?? null, whaleReason: e.s.whaleReason ?? null, shareBp: e.s.shareBp ?? null, history: e.s.history ?? null } : {}) } }));
+      ...(e.s.rule === 'whale_drain' ? { shape: e.s.shape ?? null, whaleReason: e.s.whaleReason ?? null, shareBp: e.s.shareBp ?? null, history: e.s.history ?? null, balanceFrom: e.s.balanceFrom ?? null } : {}) } }));
   const updated = entries.reduce((m, e) => (e.modified > m ? e.modified : m), '1970-01-01T00:00:00.000Z');
   const json = JSON.stringify({ version: 'https://jsonfeed.org/version/1.1', title: name, description: CAVEAT, items }, null, 1) + '\n';
   const atom = ['<?xml version="1.0" encoding="utf-8"?>', '<feed xmlns="http://www.w3.org/2005/Atom">',

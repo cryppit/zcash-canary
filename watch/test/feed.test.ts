@@ -76,7 +76,7 @@ const wd: Stored = { id: 'tx9:whale_drain:t1SrcAddressxxxxxxxx1234', rule: 'whal
 test('a whale drain has its own line: the share of the balance, the band, the history read; facts only', () => {
   const item = JSON.parse(renderFeeds([wd])['all.json']).items[0];
   assert.equal(item.title, 'Whale drain: address t1SrcAdd…1234 moved 89.99% of its balance, 17,197.72 ZEC, to a new address');
-  assert.ok(item.content_text.includes('Share of the balance before: 89.99% (in the 89.90 to 90.00% band)'));
+  assert.ok(item.content_text.includes('Share of the balance before: 89.99% (in the 89.90 to 90.00% band, both included)'));
   assert.ok(item.content_text.includes('History: read in full; it had sent before, its last send more than 0.01 ZEC, and never paid this address'));
   assert.ok(!/theft|hack|stolen/i.test(item.title + item.content_text));
   assert.deepEqual([item._canary.rule, item._canary.shape, item._canary.whaleReason, item._canary.shareBp, item._canary.history], ['whale_drain', 'theft', 'whitehat_split', 8_999, 'checked']);
@@ -87,6 +87,11 @@ test('a whale drain has its own line: the share of the balance, the band, the hi
   const un = JSON.parse(renderFeeds([{ ...wd, shape: undefined, history: 'unchecked' }])['all.json']).items[0];
   assert.ok(un.content_text.includes('History: not read within the watcher\'s limits, so whether it paid this address before is not checked'));
   assert.equal(un._canary.shape, null);
+  const coins = JSON.parse(renderFeeds([{ ...wd, shape: undefined, history: 'unchecked', balanceFrom: 'coins' }])['all.json']).items[0];
+  assert.ok(coins.content_text.includes('Share of the balance before (the watcher\'s own count of its coins, the history not read): 89.99%'));
+  assert.equal(coins._canary.balanceFrom, 'coins');
+  const edge = JSON.parse(renderFeeds([{ ...wd, shareBp: 9_000 }])['all.json']).items[0];
+  assert.ok(edge.content_text.includes('90.00% (in the 89.90 to 90.00% band, both included)'));
 });
 
 test('the other rules\' feed entries are unchanged by the whale fields (no new keys)', () => {
