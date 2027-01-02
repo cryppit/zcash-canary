@@ -125,7 +125,8 @@ is read too.
 - The watch page (`site/`) fetches only `all.json` and `heartbeat.json` from its own site, under a strict Content
   Security Policy. No third-party scripts, fonts or images.
 - To follow your own addresses, paste them into the filter: the list lives after the `#` in the page's address, which a
-  browser never sends to a server, and the filtering happens on your device.
+  browser never sends to a server, and the filtering happens on your device. "Follow this wallet" on an incident only adds
+  its addresses to that list.
 - A per-address feed (`address/<address>.atom`) exists, but subscribing to one tells the host which address you follow.
 - Explorer links go to Blockchair, so opening one tells Blockchair what you looked at.
 
@@ -151,6 +152,6 @@ Push channels (ntfy, Nostr, webhook) are built and tested but not switched on: p
 
 ## Tests
 
-`npm run test:watch` from the root (216 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
-reorgs, checkpoints, feeds, page helpers, baselines). The engine is pure and deterministic: the same transactions always give the same alerts
+`npm run test:watch` from the root (229 tests: engine rules and published negative cases, joined senders, whale drains, watcher,
+reorgs, checkpoints, feeds, page helpers (incidents, timeline, tiles, server rows), baselines). The engine is pure and deterministic: the same transactions always give the same alerts
 and receipts.
